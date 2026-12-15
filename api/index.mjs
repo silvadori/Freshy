@@ -110566,15 +110566,7 @@ function recipeImageFingerprint(input) {
   for (let i2 = 0; i2 < normalized.length; i2++) {
     hash = (hash << 5) + hash + normalized.charCodeAt(i2) >>> 0;
   }
-  return `dish-v2-${hash.toString(36)}-${normalized.length}`;
-}
-function recipeImageSeed(input) {
-  const fingerprint = recipeImageFingerprint(input);
-  let hash = 0;
-  for (let i2 = 0; i2 < fingerprint.length; i2++) {
-    hash = (hash << 5) - hash + fingerprint.charCodeAt(i2) >>> 0;
-  }
-  return hash % 999999999 + 1;
+  return `dish-v3-${hash.toString(36)}-${normalized.length}`;
 }
 function buildRecipeImagePrompt(input) {
   const ingredients = input.ingredients.map((i2) => i2.trim()).filter(Boolean).slice(0, 12);
@@ -110637,8 +110629,7 @@ async function tryCloudflareImage(input, deps) {
         },
         body: JSON.stringify({
           prompt: buildRecipeImagePrompt(input),
-          steps: CLOUDFLARE_IMAGE_STEPS,
-          seed: recipeImageSeed(input)
+          steps: CLOUDFLARE_IMAGE_STEPS
         }),
         signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS)
       }

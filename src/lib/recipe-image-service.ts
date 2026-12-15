@@ -4,10 +4,11 @@ import { authFetch } from './firebase.ts';
 // Photo du plat générée par IA, chargée après l'affichage des recettes :
 // l'en-tête actuel (produits ou typographique) reste visible pendant la
 // génération, puis la photo le remplace quand elle est prête. Échec = repli
-// silencieux sur l'en-tête actuel.
+// sur l'en-tête actuel, avec bouton réessayer dans l'interface. Aucun cache
+// négatif : un nouvel essai relance vraiment l'appel serveur.
 export const AI_DISH_PHOTO_LABEL = 'Photo générée par IA';
 
-const IMAGE_CACHE_NAME = 'freshy-recipe-dish-images-v2';
+const IMAGE_CACHE_NAME = 'freshy-recipe-dish-images-v3';
 const CLIENT_IMAGE_TIMEOUT_MS = 60_000;
 
 const memoryCache = new Map<string, string>();
@@ -26,7 +27,7 @@ export function recipeDishImageKey(recipe: Pick<Recipe, 'title' | 'cuisine' | 'a
   for (let i = 0; i < normalized.length; i++) {
     hash = ((hash << 5) + hash + normalized.charCodeAt(i)) >>> 0;
   }
-  return `dish-v2-${hash.toString(36)}-${normalized.length}`;
+  return `dish-v3-${hash.toString(36)}-${normalized.length}`;
 }
 
 function cacheRequest(key: string): Request {

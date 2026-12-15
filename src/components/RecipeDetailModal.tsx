@@ -58,7 +58,7 @@ export function RecipeDetailModal({
   const [servings, setServings] = useState(2);
   const [imgFailed, setImgFailed] = useState(false);
   const [dishFailed, setDishFailed] = useState(false);
-  const { url: dishImage, pending: dishPending } = useRecipeDishImage(recipe);
+  const { url: dishImage, pending: dishPending, failed: dishPhotoFailed, retry: retryDishPhoto } = useRecipeDishImage(recipe);
 
   // Ingredient substitution UI state
   const [substitutingTarget, setSubstitutingTarget] = useState<{
@@ -325,6 +325,14 @@ export function RecipeDetailModal({
             <span className="absolute top-3 left-3 rounded-lg bg-black/55 px-2 py-1 text-[11px] font-medium text-white">
               Photo du plat en préparation...
             </span>
+          ) : dishPhotoFailed ? (
+            <button
+              type="button"
+              onClick={retryDishPhoto}
+              className="absolute top-3 left-3 min-h-[36px] rounded-lg bg-white/95 px-2.5 py-1 text-[11px] font-semibold text-[#202923] shadow-sm"
+            >
+              Photo indisponible · Réessayer
+            </button>
           ) : null}
 
           <div className={`absolute bottom-4 left-5 right-5 ${(dishImage && !dishFailed) || (productImages.length > 0 && !imgFailed) ? 'text-white' : 'text-[#202923]'}`}>
