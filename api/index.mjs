@@ -84100,6 +84100,10 @@ var defaultAiRateLimiter = new SlidingWindowRateLimiter({
   // 10 minutes
   maxRequests: 20
 });
+var defaultRecipeImageRateLimiter = new SlidingWindowRateLimiter({
+  windowMs: 10 * 60 * 1e3,
+  maxRequests: 30
+});
 
 // node_modules/@google/genai/dist/node/index.mjs
 var import_p_retry = __toESM(require_p_retry(), 1);
@@ -110530,6 +110534,93 @@ async function suggestIngredientSubstitutions(input) {
   };
 }
 
+// src/server/recipe-image.ts
+var GEMINI_IMAGE_MODEL = "gemini-2.5-flash-image";
+var IMAGE_TIMEOUT_MS = 45e3;
+var IMAGE_CACHE_TTL_MS = 24 * 60 * 60 * 1e3;
+var IMAGE_CACHE_MAX_ENTRIES = 30;
+var MAX_IMAGE_BASE64_LENGTH = 4e6;
+var ALLOWED_MIME_TYPES = /* @__PURE__ */ new Set(["image/png", "image/jpeg", "image/webp"]);
+var imageCache = /* @__PURE__ */ new Map();
+var inFlightImages = /* @__PURE__ */ new Map();
+function recipeImageFingerprint(input) {
+  const normalized = JSON.stringify({
+    title: input.title.trim().toLowerCase(),
+    ingredients: input.ingredients.map((i2) => i2.trim().toLowerCase()).sort(),
+    cuisine: (input.cuisine ?? "").trim().toLowerCase()
+  });
+  let hash = 5381;
+  for (let i2 = 0; i2 < normalized.length; i2++) {
+    hash = (hash << 5) + hash + normalized.charCodeAt(i2) >>> 0;
+  }
+  return `dish-v1-${hash.toString(36)}-${normalized.length}`;
+}
+function buildRecipeImagePrompt(input) {
+  const ingredients = input.ingredients.map((i2) => i2.trim()).filter(Boolean).slice(0, 12);
+  return [
+    `Photographie culinaire r\xE9aliste du plat termin\xE9 : \xAB ${input.title.trim()} \xBB.`,
+    `Le plat est pr\xE9par\xE9 uniquement avec ces ingr\xE9dients : ${ingredients.join(", ")}.`,
+    input.cuisine?.trim() ? `Style de cuisine : ${input.cuisine.trim()}.` : "",
+    "Pr\xE9sentation : une seule assiette app\xE9tissante du plat cuit et pr\xEAt \xE0 servir, vue l\xE9g\xE8rement plongeante, lumi\xE8re naturelle douce, table de cuisine simple en arri\xE8re-plan flou.",
+    "Ne montre aucun ingr\xE9dient absent de la liste, aucun emballage, aucun texte, aucun logo, aucune personne, aucune main."
+  ].filter(Boolean).join(" ");
+}
+function getGeminiClient2() {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === "MY_GEMINI_API_KEY") return null;
+  return new GoogleGenAI2({
+    apiKey,
+    httpOptions: { headers: { "User-Agent": "freshy-server" } }
+  });
+}
+async function generateRecipeDishImage(input, aiClient) {
+  const key = recipeImageFingerprint(input);
+  const cached = imageCache.get(key);
+  if (cached && Date.now() - cached.savedAt < IMAGE_CACHE_TTL_MS) {
+    return { ...cached.image, cached: true };
+  }
+  const inFlight = inFlightImages.get(key);
+  if (inFlight) return inFlight;
+  const ai = aiClient !== void 0 ? aiClient : getGeminiClient2();
+  if (!ai) return null;
+  const task = (async () => {
+    try {
+      const startedAt = Date.now();
+      const response = await ai.models.generateContent({
+        model: GEMINI_IMAGE_MODEL,
+        contents: buildRecipeImagePrompt(input),
+        config: {
+          responseModalities: [Modality.IMAGE],
+          imageConfig: { aspectRatio: "4:3", imageSize: "1K" },
+          abortSignal: AbortSignal.timeout(IMAGE_TIMEOUT_MS)
+        }
+      });
+      console.info(`Gemini recipe image ${GEMINI_IMAGE_MODEL} ${Date.now() - startedAt}ms`);
+      const parts = response.candidates?.[0]?.content?.parts ?? [];
+      for (const part of parts) {
+        const mimeType = part.inlineData?.mimeType ?? "";
+        const data = part.inlineData?.data ?? "";
+        if (!ALLOWED_MIME_TYPES.has(mimeType)) continue;
+        if (!data || data.length > MAX_IMAGE_BASE64_LENGTH) continue;
+        const image = { mimeType, dataBase64: data, cached: false };
+        if (imageCache.size >= IMAGE_CACHE_MAX_ENTRIES) {
+          imageCache.delete(imageCache.keys().next().value);
+        }
+        imageCache.set(key, { savedAt: Date.now(), image });
+        return image;
+      }
+      return null;
+    } catch (err) {
+      console.warn("Gemini recipe image generation failed, fallback header kept:", err);
+      return null;
+    } finally {
+      inFlightImages.delete(key);
+    }
+  })();
+  inFlightImages.set(key, task);
+  return task;
+}
+
 // src/server/recipe-routes.ts
 var VALID_CATEGORIES = /* @__PURE__ */ new Set([
   "dairy",
@@ -110733,13 +110824,35 @@ function validateSubstitutePayload(body, authenticatedUid) {
     }
   };
 }
+function validateRecipeImagePayload(body) {
+  if (!isPlainObject2(body)) {
+    return { ok: false, error: "Corps de requ\xEAte JSON invalide." };
+  }
+  const title = typeof body.title === "string" ? body.title.trim() : "";
+  if (!title || title.length > 120) {
+    return { ok: false, error: "Titre de recette invalide ou manquant." };
+  }
+  if (!Array.isArray(body.ingredients)) {
+    return { ok: false, error: 'Le champ "ingredients" doit \xEAtre un tableau.' };
+  }
+  const ingredients = body.ingredients.filter((i2) => typeof i2 === "string").map((i2) => i2.trim().slice(0, 80)).filter(Boolean).slice(0, 12);
+  if (ingredients.length === 0) {
+    return { ok: false, error: "Au moins un ingr\xE9dient est requis." };
+  }
+  const cuisine = typeof body.cuisine === "string" && body.cuisine.trim() ? body.cuisine.trim().slice(0, 40) : void 0;
+  return { ok: true, data: { title, ingredients, cuisine } };
+}
 function registerRecipeRoutes(app, deps = {}) {
   const authMiddleware = deps.authMiddleware ?? ((req, res, next) => requireAuth(req, res, next));
   const rateLimitMiddleware = createRateLimitMiddleware(
     deps.rateLimiter ?? defaultAiRateLimiter
   );
+  const imageRateLimitMiddleware = createRateLimitMiddleware(
+    deps.imageRateLimiter ?? defaultRecipeImageRateLimiter
+  );
   const suggestFn = deps.suggestFn ?? suggestRecipesFromInventory;
   const substituteFn = deps.substituteFn ?? suggestIngredientSubstitutions;
+  const imageFn = deps.imageFn ?? generateRecipeDishImage;
   app.post(
     "/api/recipes/suggest",
     authMiddleware,
@@ -110785,6 +110898,40 @@ function registerRecipeRoutes(app, deps = {}) {
       } catch (err) {
         console.error("Recipe substitution error:", err);
         res.status(500).json({ error: "Impossible de trouver un remplacement pour le moment." });
+      }
+    }
+  );
+  app.post(
+    "/api/recipes/image",
+    authMiddleware,
+    imageRateLimitMiddleware,
+    async (req, res) => {
+      const uid = req.user?.uid;
+      if (!uid) {
+        res.status(401).json({ error: "Non autoris\xE9." });
+        return;
+      }
+      const validation = validateRecipeImagePayload(req.body);
+      if (!validation.ok || !validation.data) {
+        res.status(400).json({ error: validation.error || "Requ\xEAte invalide." });
+        return;
+      }
+      try {
+        const image = await imageFn(validation.data);
+        if (!image) {
+          res.status(503).json({ error: "Photo du plat indisponible pour le moment." });
+          return;
+        }
+        res.setHeader("Cache-Control", "private, max-age=86400");
+        res.json({
+          mimeType: image.mimeType,
+          dataBase64: image.dataBase64,
+          cached: image.cached,
+          aiGenerated: true
+        });
+      } catch (err) {
+        console.error("Recipe image error:", err);
+        res.status(500).json({ error: "Impossible de g\xE9n\xE9rer la photo du plat." });
       }
     }
   );
