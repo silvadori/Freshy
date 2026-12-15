@@ -42,6 +42,7 @@ describe('Smart Ingredient Prioritization & Recipe Engine', () => {
         expirationType: 'best_before',
         postExpirationPolicy: 'check_before_consumption',
         ddmReviewedUsable: true,
+        ddmReviewedAt: '2026-12-14T09:00:00.000Z',
       }),
       makeProduct({ id: 'p_consumed', name: 'Yaourt consommé', categoryId: 'dairy', expirationDate: '2026-12-15', status: 'consumed' }),
       makeProduct({ id: 'p_discarded', name: 'Salade jetée', expirationDate: '2026-12-15', status: 'discarded' }),

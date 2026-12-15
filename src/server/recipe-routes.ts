@@ -1,6 +1,10 @@
 import type { Express, NextFunction, RequestHandler, Response } from 'express';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
-import { normalizeProductSafetyFields } from '../lib/expiration.ts';
+import {
+  calculateDaysRemaining,
+  getTodayDateString,
+  normalizeProductSafetyFields,
+} from '../lib/expiration.ts';
 import type { Product } from '../types/freshy.ts';
 import {
   createRateLimitMiddleware,
@@ -258,7 +262,15 @@ export function validateSuggestPayload(
     if (typeof body.todayDateStr !== 'string' || !DATE_PATTERN.test(body.todayDateStr)) {
       return { ok: false, error: 'Format de date "todayDateStr" invalide.' };
     }
-    todayDateStr = body.todayDateStr;
+    // Never trust a client date far from the server date: it could make
+    // expired products look fresh. Allow at most one day of timezone drift.
+    const serverToday = getTodayDateString();
+    try {
+      const driftDays = Math.abs(calculateDaysRemaining(body.todayDateStr, serverToday));
+      todayDateStr = driftDays <= 1 ? body.todayDateStr : serverToday;
+    } catch {
+      todayDateStr = serverToday;
+    }
   }
 
   return {

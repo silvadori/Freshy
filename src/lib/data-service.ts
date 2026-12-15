@@ -55,6 +55,52 @@ function isOnline(): boolean {
   return typeof navigator === 'undefined' ? true : navigator.onLine;
 }
 
+const PERMANENT_FIRESTORE_CODES = new Set([
+  'permission-denied',
+  'invalid-argument',
+  'failed-precondition',
+  'not-found',
+  'already-exists',
+  'out-of-range',
+  'unimplemented',
+]);
+
+/**
+ * Permanent errors will fail again on every replay, so the mutation must not
+ * block the queue forever. Everything else (unavailable, deadline-exceeded,
+ * aborted, resource-exhausted, internal, network) is treated as transient.
+ */
+export function isPermanentFirestoreError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && PERMANENT_FIRESTORE_CODES.has(code);
+}
+
+export function mutationBelongsToUser(
+  mutation: OfflineMutation,
+  userId: string
+): boolean {
+  if (mutation.userId) return mutation.userId === userId;
+  // Legacy entries without userId: only a create payload can prove ownership.
+  const payloadUserId = (mutation.payload as Partial<Product> | undefined)?.userId;
+  return typeof payloadUserId === 'string' && payloadUserId === userId;
+}
+
+async function enqueueMutationForUser(
+  userId: string,
+  type: OfflineMutation['type'],
+  productId: string,
+  payload?: Partial<Product>
+): Promise<void> {
+  await offlineStore.enqueueMutation({
+    id: generateId('mut'),
+    userId,
+    type,
+    productId,
+    ...(payload ? { payload } : {}),
+    timestamp: Date.now(),
+  });
+}
+
 function sanitizeProductFirestorePayload(
   product: Product,
   isCreate: boolean
@@ -152,6 +198,8 @@ export async function flushPendingMutations(userId: string): Promise<number> {
   let flushed = 0;
 
   for (const mutation of pending) {
+    // Never replay another account's mutations under the current session.
+    if (!mutationBelongsToUser(mutation, userId)) continue;
     try {
       if (mutation.type === 'create' && mutation.payload) {
         const prod = normalizeProductSafetyFields(mutation.payload as Product);
@@ -184,6 +232,17 @@ export async function flushPendingMutations(userId: string): Promise<number> {
       await offlineStore.removeMutation(mutation.id);
       flushed += 1;
     } catch (error) {
+      if (isPermanentFirestoreError(error)) {
+        // Drop the poisoned mutation so the rest of the queue can proceed.
+        console.warn(
+          'Offline mutation dropped after permanent Firestore error:',
+          mutation.type,
+          mutation.productId,
+          error
+        );
+        await offlineStore.removeMutation(mutation.id);
+        continue;
+      }
       console.warn('Offline mutation flush deferred:', error);
       break;
     }
@@ -282,14 +341,7 @@ export async function createProduct(
   }
 
   if (!isOnline()) {
-    const mutation: OfflineMutation = {
-      id: generateId('mut'),
-      type: 'create',
-      productId: product.id,
-      payload: product,
-      timestamp: Date.now(),
-    };
-    await offlineStore.enqueueMutation(mutation);
+    await enqueueMutationForUser(userId, 'create', product.id, product);
     return product;
   }
 
@@ -298,6 +350,10 @@ export async function createProduct(
     await setDoc(doc(db, 'products', product.id), sanitizeProductFirestorePayload(product, true));
     return product;
   } catch (error) {
+    if (!isPermanentFirestoreError(error)) {
+      await enqueueMutationForUser(userId, 'create', product.id, product);
+      return product;
+    }
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
@@ -370,32 +426,28 @@ export async function updateProductDetails(
     patch.notes = deleteField();
   }
 
+  const mutationPayload: Partial<Product> = {
+    name: updated.name,
+    imageUrl: updated.imageUrl,
+    categoryId: updated.categoryId,
+    expirationDate: updated.expirationDate,
+    purchaseDate: updated.purchaseDate,
+    quantity: updated.quantity,
+    unit: updated.unit,
+    storageLocation: updated.storageLocation,
+    expirationType: updated.expirationType,
+    postExpirationPolicy: updated.postExpirationPolicy,
+    storageCondition: updated.storageCondition,
+    packageStatus: updated.packageStatus,
+    packagingDamaged: updated.packagingDamaged,
+    coldChainBroken: updated.coldChainBroken,
+    ddmReviewedUsable: updated.ddmReviewedUsable,
+    ddmReviewedAt: updated.ddmReviewedAt,
+    notes: updated.notes,
+  };
+
   if (!isOnline()) {
-    await offlineStore.enqueueMutation({
-      id: generateId('mut'),
-      type: 'update',
-      productId: product.id,
-      payload: {
-        name: updated.name,
-        imageUrl: updated.imageUrl,
-        categoryId: updated.categoryId,
-        expirationDate: updated.expirationDate,
-        purchaseDate: updated.purchaseDate,
-        quantity: updated.quantity,
-        unit: updated.unit,
-        storageLocation: updated.storageLocation,
-        expirationType: updated.expirationType,
-        postExpirationPolicy: updated.postExpirationPolicy,
-        storageCondition: updated.storageCondition,
-        packageStatus: updated.packageStatus,
-        packagingDamaged: updated.packagingDamaged,
-        coldChainBroken: updated.coldChainBroken,
-        ddmReviewedUsable: updated.ddmReviewedUsable,
-        ddmReviewedAt: updated.ddmReviewedAt,
-        notes: updated.notes,
-      },
-      timestamp: Date.now(),
-    });
+    await enqueueMutationForUser(userId, 'update', product.id, mutationPayload);
     return updated;
   }
 
@@ -404,6 +456,10 @@ export async function updateProductDetails(
     await updateDoc(doc(db, 'products', product.id), patch);
     return updated;
   } catch (error) {
+    if (!isPermanentFirestoreError(error)) {
+      await enqueueMutationForUser(userId, 'update', product.id, mutationPayload);
+      return updated;
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -427,13 +483,7 @@ export async function updateProductStatus(
   }
 
   if (!isOnline()) {
-    await offlineStore.enqueueMutation({
-      id: generateId('mut'),
-      type: 'update',
-      productId: product.id,
-      payload: { status },
-      timestamp: Date.now(),
-    });
+    await enqueueMutationForUser(userId, 'update', product.id, { status });
     return updated;
   }
 
@@ -445,6 +495,10 @@ export async function updateProductStatus(
     });
     return updated;
   } catch (error) {
+    if (!isPermanentFirestoreError(error)) {
+      await enqueueMutationForUser(userId, 'update', product.id, { status });
+      return updated;
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -457,12 +511,7 @@ export async function removeProduct(userId: string, productId: string): Promise<
   }
 
   if (!isOnline()) {
-    await offlineStore.enqueueMutation({
-      id: generateId('mut'),
-      type: 'delete',
-      productId,
-      timestamp: Date.now(),
-    });
+    await enqueueMutationForUser(userId, 'delete', productId);
     return;
   }
 
@@ -470,6 +519,10 @@ export async function removeProduct(userId: string, productId: string): Promise<
   try {
     await deleteDoc(doc(db, 'products', productId));
   } catch (error) {
+    if (!isPermanentFirestoreError(error)) {
+      await enqueueMutationForUser(userId, 'delete', productId);
+      return;
+    }
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

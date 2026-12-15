@@ -163,6 +163,7 @@ export function assessProductSafety(
     | 'packagingDamaged'
     | 'coldChainBroken'
     | 'ddmReviewedUsable'
+    | 'ddmReviewedAt'
   >,
   todayDateStr: string = getTodayDateString()
 ): ProductSafetyAssessment {
@@ -197,11 +198,33 @@ export function assessProductSafety(
     }
   }
 
+  // A DDM review only counts if it happened after the expiration date and
+  // recently: a stale or pre-expiry review must never make a product usable.
+  const DDM_REVIEW_VALIDITY_DAYS = 7;
+  let ddmReviewStillValid = false;
+  if (product.ddmReviewedUsable === true && product.ddmReviewedAt) {
+    const reviewedMs = Date.parse(product.ddmReviewedAt);
+    if (Number.isFinite(reviewedMs)) {
+      try {
+        const reviewedDateStr = getTodayDateString(new Date(reviewedMs));
+        const reviewAfterExpiry =
+          calculateDaysRemaining(product.expirationDate, reviewedDateStr) < 0;
+        const reviewAgeDays = -calculateDaysRemaining(reviewedDateStr, todayDateStr);
+        ddmReviewStillValid =
+          reviewAfterExpiry &&
+          reviewAgeDays >= -1 &&
+          reviewAgeDays <= DDM_REVIEW_VALIDITY_DAYS;
+      } catch {
+        ddmReviewStillValid = false;
+      }
+    }
+  }
+
   const ddmReviewedUsable =
     expirationType === 'best_before' &&
     postExpirationPolicy === 'check_before_consumption' &&
     !hasIntegrityWarning &&
-    product.ddmReviewedUsable === true;
+    ddmReviewStillValid;
 
   const needsManualDdmReview =
     isExpired &&
