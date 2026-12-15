@@ -20,7 +20,22 @@ import { registerRecipeRoutes } from './src/server/recipe-routes.ts';
 
 dotenv.config();
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) > 0 ? Number(process.env.PORT) : 3000;
+
+// Simple per-user sliding-window rate limit for push endpoints.
+const pushRateLimitHits = new Map<string, number[]>();
+function isPushRateLimited(userId: string, route: string, maxPerMinute: number): boolean {
+  const key = `${route}:${userId}`;
+  const now = Date.now();
+  const hits = (pushRateLimitHits.get(key) ?? []).filter((t) => now - t < 60_000);
+  if (hits.length >= maxPerMinute) {
+    pushRateLimitHits.set(key, hits);
+    return true;
+  }
+  hits.push(now);
+  pushRateLimitHits.set(key, hits);
+  return false;
+}
 
 function timingSafeCompare(a: string, b: string): boolean {
   const bufA = Buffer.from(a);
@@ -31,6 +46,15 @@ function timingSafeCompare(a: string, b: string): boolean {
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    next();
+  });
   app.use(express.json({ limit: '512kb' }));
 
   // Healthcheck
@@ -49,16 +73,23 @@ async function startServer() {
   // Register or update Web Push subscription for signed-in user
   app.post('/api/push/subscribe', requireAuth, (req: AuthRequest, res) => {
     const uid = req.user!.uid;
+    if (isPushRateLimited(uid, 'push-subscribe', 10)) {
+      res.status(429).json({ error: 'Trop de requêtes, réessayez dans une minute.' });
+      return;
+    }
     const sub = req.body?.subscription;
     if (
       !sub ||
       typeof sub.endpoint !== 'string' ||
+      sub.endpoint.length > 2048 ||
       !isValidPushEndpoint(sub.endpoint) ||
       !sub.keys ||
       typeof sub.keys.p256dh !== 'string' ||
       typeof sub.keys.auth !== 'string' ||
       sub.keys.p256dh.length < 10 ||
-      sub.keys.auth.length < 6
+      sub.keys.p256dh.length > 256 ||
+      sub.keys.auth.length < 6 ||
+      sub.keys.auth.length > 128
     ) {
       res.status(400).json({ error: 'Abonnement Web Push invalide.' });
       return;
@@ -82,8 +113,17 @@ async function startServer() {
 
   // Trigger a test Web Push notification
   app.post('/api/push/test', requireAuth, async (req: AuthRequest, res) => {
-    const result = await sendTestPushToUser(req.user!.uid);
-    res.json(result);
+    if (isPushRateLimited(req.user!.uid, 'push-test', 5)) {
+      res.status(429).json({ error: 'Trop de requêtes, réessayez dans une minute.' });
+      return;
+    }
+    try {
+      const result = await sendTestPushToUser(req.user!.uid);
+      res.json(result);
+    } catch (err) {
+      console.error('Push test error:', err);
+      res.status(500).json({ error: 'Échec de la notification test.' });
+    }
   });
 
   // Sync user's active expiration schedule to server-side cron store
@@ -162,8 +202,18 @@ async function startServer() {
       return;
     }
 
-    const summary = await runScheduledExpirationCheck({ forceAllTimes: true });
-    res.json(summary);
+    try {
+      const summary = await runScheduledExpirationCheck({ forceAllTimes: true });
+      res.json(summary);
+    } catch (err) {
+      console.error('Cron expiration check error:', err);
+      res.status(500).json({ error: 'Échec de la vérification planifiée.' });
+    }
+  });
+
+  // Unknown API routes must answer JSON 404, never the SPA shell.
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'Route API introuvable.' });
   });
 
   // Schedule server-side cron every minute to evaluate users matching HH:MM preference

@@ -49,14 +49,17 @@ export const COMMON_ALLERGIES = [
 ];
 
 const ALLERGY_SYNONYMS: Record<string, string[]> = {
-  gluten: ['gluten', 'blé', 'ble', 'farine', 'pain', 'pates', 'pâtes', 'semoule', 'boulgour', 'couscous', 'brioche', 'toast'],
-  lactose: ['lactose', 'lait', 'yaourt', 'yogourt', 'fromage', 'beurre', 'creme', 'crème', 'mozzarella', 'gruyere', 'gruyère', 'parmesan'],
-  oeufs: ['oeuf', 'oeufs', 'œuf', 'œufs', 'omelette', 'mayonnaise'],
+  gluten: ['gluten', 'blé', 'ble', 'farine', 'pain', 'pates', 'pâtes', 'semoule', 'boulgour', 'couscous', 'brioche', 'toast', 'seitan', 'orge', 'seigle', 'malt', 'avoine', 'épeautre', 'epeautre', 'kamut', 'chapelure'],
+  lactose: ['lactose', 'lait', 'yaourt', 'yogourt', 'fromage', 'beurre', 'creme', 'crème', 'mozzarella', 'gruyere', 'gruyère', 'parmesan', 'caséine', 'caseine', 'lactosérum', 'lactoserum', 'whey', 'kefir', 'kéfir', 'ricotta', 'mascarpone', 'babeurre'],
+  oeufs: ['oeuf', 'oeufs', 'œuf', 'œufs', 'omelette', 'mayonnaise', 'albumine', 'lysozyme', 'meringue'],
   arachides: ['arachide', 'arachides', 'cacahuete', 'cacahuète', 'cacahuetes', 'cacahuètes'],
-  'fruits a coque': ['noix', 'noisette', 'amande', 'pistache', 'cajou', 'granola'],
-  poisson: ['poisson', 'saumon', 'thon', 'cabillaud', 'sardine', 'maquereau', 'truite'],
-  crustaces: ['crustace', 'crustacé', 'crevette', 'crabe', 'homard', 'moule', 'fruits de mer'],
-  soja: ['soja', 'tofu', 'edamame'],
+  'fruits a coque': ['noix', 'noisette', 'amande', 'pistache', 'cajou', 'granola', 'pécan', 'pecan', 'macadamia', 'praliné', 'praline', 'châtaigne', 'chataigne', 'marron', 'pignon'],
+  poisson: ['poisson', 'saumon', 'thon', 'cabillaud', 'sardine', 'maquereau', 'truite', 'anchois', 'morue', 'colin', 'dorade', 'bar', 'merlu', 'lieu', 'hareng', 'sole', 'turbot', 'lotte', 'rouget', 'brochet', 'perche', 'tilapia', 'panga'],
+  crustaces: ['crustace', 'crustacé', 'crevette', 'crabe', 'homard', 'moule', 'fruits de mer', 'langoustine', 'huître', 'huitre', 'saint-jacques', 'coquille saint-jacques', 'palourde', 'coque', 'bulot', 'bigorneau', 'langouste', 'écrevisse', 'ecrevisse'],
+  mollusques: ['mollusque', 'moule', 'huître', 'huitre', 'saint-jacques', 'coquille saint-jacques', 'palourde', 'coque', 'bulot', 'bigorneau', 'calamar', 'poulpe', 'seiche', 'escargot'],
+  soja: ['soja', 'tofu', 'edamame', 'tempeh', 'miso', 'tamari', 'natto'],
+  porc: ['porc', 'jambon', 'lardon', 'lardons', 'lard', 'bacon', 'saucisson', 'chorizo', 'rillettes', 'saindoux', 'pepperoni', 'pancetta', 'coppa', 'andouille', 'boudin'],
+  alcool: ['alcool', 'vin', 'biere', 'bière', 'rhum', 'cidre', 'cognac', 'champagne', 'porto', 'vodka', 'whisky', 'gin', 'tequila', 'pastis', 'liqueur', 'kirsch', 'calvados'],
 };
 
 export function normalizeFoodText(value: string): string {
@@ -203,13 +206,15 @@ function corpusContainsTerms(corpus: string, terms: string[]): boolean {
   return false;
 }
 
-const PORK_TERMS = ['porc', 'jambon', 'lardon', 'lardons', 'bacon', 'saucisson', 'chorizo', 'rillettes'];
-const ALCOHOL_TERMS = ['vin', 'biere', 'alcool', 'rhum', 'cidre', 'cognac', 'champagne'];
+const PORK_TERMS = ALLERGY_SYNONYMS.porc;
+const ALCOHOL_TERMS = ALLERGY_SYNONYMS.alcool;
 const MEAT_AND_SEAFOOD_TERMS = [
   'viande', 'poulet', 'dinde', 'boeuf', 'veau', 'agneau', 'canard', 'saucisse', 'merguez',
   ...PORK_TERMS,
-  'poisson', 'saumon', 'thon', 'cabillaud', 'sardine', 'maquereau', 'truite',
-  'crevette', 'crabe', 'homard', 'moule', 'fruits de mer', 'gelatine',
+  ...ALLERGY_SYNONYMS.poisson,
+  ...ALLERGY_SYNONYMS.crustaces,
+  ...ALLERGY_SYNONYMS.mollusques,
+  'gelatine',
 ];
 const ANIMAL_BYPRODUCT_TERMS = [
   ...ALLERGY_SYNONYMS.lactose,
@@ -227,8 +232,8 @@ export function recipeContainsAllergy(
     [
       recipe.title,
       recipe.description,
-      ...recipe.availableIngredients.map((i) => i.name),
-      ...recipe.missingIngredients.map((i) => i.name),
+      ...recipe.availableIngredients.map((i) => `${i.name} ${i.unit ?? ''}`),
+      ...recipe.missingIngredients.map((i) => `${i.name} ${i.unit ?? ''}`),
       ...recipe.instructions,
     ].join(' ')
   );
@@ -236,7 +241,19 @@ export function recipeContainsAllergy(
   for (const rawAllergy of allergies) {
     const normAllergy = normalizeFoodText(rawAllergy);
     if (!normAllergy) continue;
-    const expanded = ALLERGY_SYNONYMS[normAllergy] ?? [normAllergy, singularizeFrenchWord(normAllergy)];
+    // Custom multi-word allergies ("noix de cajou", "huile d'arachide") are
+    // split into significant tokens so each part is scanned on its own.
+    const tokens = extractSignificantTokens(rawAllergy);
+    const expanded =
+      ALLERGY_SYNONYMS[normAllergy] ??
+      Array.from(
+        new Set([
+          normAllergy,
+          singularizeFrenchWord(normAllergy),
+          ...tokens,
+          ...tokens.map(singularizeFrenchWord),
+        ])
+      );
     if (corpusContainsTerms(corpus, expanded)) {
       return true;
     }
@@ -614,6 +631,10 @@ interface RecipeTemplate {
   imageTheme: RecipeImageTheme;
   keywords: string[];
   categories: string[];
+  // A template is only generated when at least one matched item satisfies
+  // one of these required keywords or categories.
+  requiredKeywords: string[];
+  requiredCategories: string[];
   staples: Array<{ name: string; quantity: number; unit: string }>;
   instructions: string[];
 }
@@ -631,6 +652,8 @@ const FALLBACK_TEMPLATES: RecipeTemplate[] = [
     imageTheme: 'saumon',
     keywords: ['saumon', 'poisson', 'cabillaud', 'thon', 'courgette', 'tomate', 'brocoli', 'citron'],
     categories: ['seafood', 'vegetables'],
+    requiredKeywords: ['saumon', 'poisson', 'cabillaud', 'thon'],
+    requiredCategories: ['seafood'],
     staples: [
       { name: "Huile d'olive", quantity: 1, unit: 'c. à soupe' },
       { name: 'Citron', quantity: 0.5, unit: 'pièce' },
@@ -656,6 +679,8 @@ const FALLBACK_TEMPLATES: RecipeTemplate[] = [
     imageTheme: 'gratin',
     keywords: ['courgette', 'tomate', 'fromage', 'lait', 'creme', 'oeuf', 'pates', 'aubergine', 'poivron'],
     categories: ['vegetables', 'dairy', 'pantry_dry'],
+    requiredKeywords: ['courgette', 'tomate', 'aubergine', 'poivron'],
+    requiredCategories: ['vegetables'],
     staples: [
       { name: "Huile d'olive", quantity: 1, unit: 'c. à soupe' },
       { name: 'Herbes de Provence', quantity: 1, unit: 'c. à café' },
@@ -681,6 +706,8 @@ const FALLBACK_TEMPLATES: RecipeTemplate[] = [
     imageTheme: 'gratin',
     keywords: ['courgette', 'tomate', 'aubergine', 'poivron', 'carotte', 'oignon', 'riz', 'pomme de terre'],
     categories: ['vegetables', 'canned', 'pantry_dry'],
+    requiredKeywords: ['courgette', 'tomate', 'aubergine', 'poivron', 'carotte'],
+    requiredCategories: ['vegetables'],
     staples: [
       { name: "Huile d'olive", quantity: 1, unit: 'c. à soupe' },
       { name: 'Herbes de Provence', quantity: 1, unit: 'c. à café' },
@@ -705,6 +732,8 @@ const FALLBACK_TEMPLATES: RecipeTemplate[] = [
     imageTheme: 'tajine',
     keywords: ['carotte', 'courgette', 'tomate', 'poulet', 'viande', 'boeuf', 'pois chiche', 'olive', 'oignon'],
     categories: ['vegetables', 'meat', 'canned', 'pantry_dry'],
+    requiredKeywords: ['carotte', 'courgette', 'tomate', 'poulet', 'viande', 'boeuf', 'pois chiche'],
+    requiredCategories: ['vegetables', 'meat'],
     staples: [
       { name: 'Épices (cumin, paprika)', quantity: 1, unit: 'c. à café' },
       { name: "Huile d'olive", quantity: 2, unit: 'c. à soupe' },
@@ -730,6 +759,8 @@ const FALLBACK_TEMPLATES: RecipeTemplate[] = [
     imageTheme: 'omelette',
     keywords: ['pain', 'levain', 'oeuf', 'fromage', 'lait', 'tomate', 'avocat', 'jambon'],
     categories: ['bakery', 'dairy', 'vegetables'],
+    requiredKeywords: ['pain', 'levain', 'oeuf'],
+    requiredCategories: ['bakery'],
     staples: [
       { name: 'Œufs', quantity: 2, unit: 'pièce(s)' },
       { name: 'Beurre', quantity: 10, unit: 'g' },
@@ -755,6 +786,8 @@ const FALLBACK_TEMPLATES: RecipeTemplate[] = [
     imageTheme: 'bol_sucre',
     keywords: ['fraise', 'pomme', 'banane', 'poire', 'yaourt', 'lait', 'pain', 'miel', 'flocon'],
     categories: ['fruits', 'dairy', 'bakery'],
+    requiredKeywords: ['yaourt', 'fromage blanc'],
+    requiredCategories: [],
     staples: [
       { name: 'Miel', quantity: 1, unit: 'c. à soupe' },
       { name: "Flocons d'avoine", quantity: 30, unit: 'g' },
@@ -778,6 +811,8 @@ const FALLBACK_TEMPLATES: RecipeTemplate[] = [
     imageTheme: 'bol_sucre',
     keywords: ['fraise', 'pomme', 'banane', 'poire', 'orange', 'kiwi', 'mangue', 'citron'],
     categories: ['fruits'],
+    requiredKeywords: ['fraise', 'pomme', 'banane', 'poire', 'orange', 'kiwi', 'mangue'],
+    requiredCategories: ['fruits'],
     staples: [
       { name: 'Jus de citron', quantity: 1, unit: 'c. à soupe' },
       { name: 'Menthe fraîche', quantity: 4, unit: 'feuilles' },
@@ -804,6 +839,19 @@ function resolveTodayForPrioritized(
     }
   }
   return getTodayDateString();
+}
+
+const RAW_ANIMAL_TERMS = [
+  'viande', 'poulet', 'dinde', 'boeuf', 'veau', 'agneau', 'canard', 'porc',
+  'saucisse', 'merguez', 'oeuf', 'oeufs',
+  ...ALLERGY_SYNONYMS.poisson,
+  ...ALLERGY_SYNONYMS.crustaces,
+  ...ALLERGY_SYNONYMS.mollusques,
+];
+
+function isRawAnimalProduct(product: Pick<Product, 'name' | 'categoryId'>): boolean {
+  if (product.categoryId === 'meat' || product.categoryId === 'seafood') return true;
+  return corpusContainsTerms(normalizeFoodText(product.name), RAW_ANIMAL_TERMS);
 }
 
 export function generateFallbackRecipes(
@@ -837,9 +885,24 @@ export function generateFallbackRecipes(
       }
     }
 
-    // Ensure at least the top safe urgent items get included if no keyword matched directly
-    const selectedFromInventory =
-      matchedItems.length > 0 ? matchedItems.slice(0, 5) : safePrioritized.slice(0, 3);
+    // Never force unrelated products into a template: it is only generated
+    // when a required ingredient or category is actually present.
+    const hasRequired = matchedItems.some((item) => {
+      const normName = normalizeFoodText(item.product.name);
+      return (
+        tpl.requiredCategories.includes(item.product.categoryId) ||
+        tpl.requiredKeywords.some((kw) => normName.includes(normalizeFoodText(kw)))
+      );
+    });
+    if (!hasRequired) continue;
+
+    // Raw meat, fish and eggs never go into a no-cook template.
+    const eligibleItems =
+      tpl.cookTimeMinutes === 0
+        ? matchedItems.filter((item) => !isRawAnimalProduct(item.product))
+        : matchedItems;
+    if (eligibleItems.length === 0) continue;
+    const selectedFromInventory = eligibleItems.slice(0, 5);
 
     const availableIngredients = selectedFromInventory.map((item) => ({
       name: item.product.name,
@@ -872,14 +935,20 @@ export function generateFallbackRecipes(
   });
 
   // If filters (like diet/allergies/cuisine/difficulty/maxPrep) left < 3 recipes, synthesize adaptive express bowls from safe items
+  const topItemsForAdaptive = safePrioritized.slice(0, 4);
+  const hasRawAnimal = topItemsForAdaptive.some((item) =>
+    isRawAnimalProduct(item.product)
+  );
   const adaptiveTemplates: Array<{
     id: string;
     title: string;
     instructions: string[];
     imageTheme: RecipeImageTheme;
+    cooked: boolean;
   }> = [
     {
       id: 'tpl_express_antigaspi',
+      cooked: false,
       title: `Assiette anti-gaspi aux ${safePrioritized[0].product.name.toLowerCase()}`,
       imageTheme: safePrioritized[0].product.categoryId === 'fruits' ? 'bol_sucre' : 'gratin',
       instructions: [
@@ -890,16 +959,18 @@ export function generateFallbackRecipes(
     },
     {
       id: 'tpl_express_mijote_doux',
+      cooked: true,
       title: `Poêlée express aux ${safePrioritized[0].product.name.toLowerCase()}`,
       imageTheme: 'tajine',
       instructions: [
         'Coupez vos ingrédients prioritaires en morceaux réguliers.',
-        "Faites revenir quelques minutes à la poêle avec un filet d'huile d'olive et vos épices préférées.",
+        "Faites cuire à la poêle avec un filet d'huile d'olive et vos épices préférées, jusqu'à cuisson complète à cœur pour toute viande, tout poisson ou tout œuf (aucune partie rosée ni translucide).",
         'Servez aussitôt bien chaud.',
       ],
     },
     {
       id: 'tpl_express_assiette_composee',
+      cooked: false,
       title: `Bol composé zéro gaspi (${safePrioritized.slice(0, 2).map((i) => i.product.name.toLowerCase()).join(' & ')})`,
       imageTheme: 'bol_sucre',
       instructions: [
@@ -911,14 +982,18 @@ export function generateFallbackRecipes(
   ];
 
   if (validated.length < 3) {
-    const topItems = safePrioritized.slice(0, 4);
-    const adaptiveCandidates: RawRecipeCandidate[] = adaptiveTemplates.map((ad) => ({
+    const topItems = topItemsForAdaptive;
+    // Raw meat, fish or eggs: only the thoroughly cooked template may run.
+    const usableAdaptive = hasRawAnimal
+      ? adaptiveTemplates.filter((ad) => ad.cooked)
+      : adaptiveTemplates;
+    const adaptiveCandidates: RawRecipeCandidate[] = usableAdaptive.map((ad) => ({
       id: ad.id,
       title: ad.title,
       description: `Une préparation rapide imaginée autour de vos ${topItems.length} produits prioritaires compatibles.`,
       cuisine: prefs.cuisine !== 'all' ? prefs.cuisine : 'Internationale',
       prepTimeMinutes: Math.min(10, prefs.maxPrepMinutes ?? 10),
-      cookTimeMinutes: 10,
+      cookTimeMinutes: ad.cooked ? 20 : 10,
       difficulty: prefs.difficulty !== 'all' ? prefs.difficulty : 'Facile',
       servings: prefs.servings,
       imageTheme: ad.imageTheme,

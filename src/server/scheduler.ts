@@ -91,34 +91,82 @@ export function loadSchedulerState(): SchedulerState {
 export function saveSchedulerState(state: SchedulerState): void {
   try {
     const filePath = ensureSafeStatePath();
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(DATA_DIR, 0o700);
+    } catch {
+      // Best effort on filesystems without POSIX permissions.
     }
-    fs.writeFileSync(filePath, JSON.stringify(state, null, 2), 'utf-8');
+    // Atomic write: a crash mid-write must not corrupt the previous state.
+    const tmpPath = `${filePath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), {
+      encoding: 'utf-8',
+      mode: 0o600,
+    });
+    fs.renameSync(tmpPath, filePath);
+    try {
+      fs.chmodSync(filePath, 0o600);
+    } catch {
+      // Best effort on filesystems without POSIX permissions.
+    }
   } catch (error) {
     console.error('Failed to persist scheduler state:', error);
   }
 }
 
+const ALLOWED_PUSH_HOSTS = new Set([
+  'fcm.googleapis.com',
+  'updates.push.services.mozilla.com',
+  'web.push.apple.com',
+]);
+
+/**
+ * SSRF guard: only legitimate Web Push services may receive server-side
+ * requests. Anything else (internal hosts, arbitrary public hosts,
+ * credentials in the URL, non-443 ports) is refused.
+ */
 export function isValidPushEndpoint(endpoint: string): boolean {
+  if (typeof endpoint !== 'string' || endpoint.length === 0 || endpoint.length > 2048) {
+    return false;
+  }
   try {
     const url = new URL(endpoint);
     if (url.protocol !== 'https:') return false;
+    if (url.username || url.password) return false;
+    if (url.port && url.port !== '443') return false;
     const host = url.hostname.toLowerCase();
-    if (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '::1' ||
-      host.startsWith('10.') ||
-      host.startsWith('192.168.') ||
-      host.startsWith('169.254.') ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
-    ) {
-      return false;
-    }
-    return true;
+    if (ALLOWED_PUSH_HOSTS.has(host)) return true;
+    if (host.endsWith('.notify.windows.com')) return true;
+    return false;
   } catch {
     return false;
+  }
+}
+
+const PUSH_SEND_TIMEOUT_MS = 10_000;
+
+function isGoneSubscriptionError(error: unknown): boolean {
+  const status = (error as { statusCode?: unknown } | null)?.statusCode;
+  return status === 404 || status === 410;
+}
+
+async function sendPushWithTimeout(
+  subscription: PushSubscriptionPayload,
+  payload: string
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      webpush.sendNotification(subscription, payload),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('Web Push send timeout')),
+          PUSH_SEND_TIMEOUT_MS
+        );
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -185,7 +233,7 @@ export async function sendTestPushToUser(
   }
 
   try {
-    await webpush.sendNotification(
+    await sendPushWithTimeout(
       user.subscription,
       JSON.stringify({
         title: 'Freshy — Notification test',
@@ -196,12 +244,34 @@ export async function sendTestPushToUser(
     );
     return { delivered: true };
   } catch (error) {
+    if (isGoneSubscriptionError(error)) {
+      removeUserSubscription(userId);
+      return { delivered: false, reason: 'subscription_gone' };
+    }
     console.error('Test push delivery failed:', error);
     return { delivered: false, reason: 'delivery_failed' };
   }
 }
 
+let expirationCheckRunning = false;
+
 export async function runScheduledExpirationCheck(options?: {
+  forceAllTimes?: boolean;
+  currentTimeHHMM?: string;
+  todayStr?: string;
+}): Promise<{ checkedUsers: number; notificationsDispatched: number }> {
+  if (expirationCheckRunning) {
+    return { checkedUsers: 0, notificationsDispatched: 0 };
+  }
+  expirationCheckRunning = true;
+  try {
+    return await runExpirationCheckLocked(options);
+  } finally {
+    expirationCheckRunning = false;
+  }
+}
+
+async function runExpirationCheckLocked(options?: {
   forceAllTimes?: boolean;
   currentTimeHHMM?: string;
   todayStr?: string;
@@ -245,27 +315,35 @@ export async function runScheduledExpirationCheck(options?: {
 
     for (const notif of due) {
       const dedupeKey = `${notif.productId}__${notif.notificationType}__${notif.scheduledFor}`;
-      user.sentKeys.push(dedupeKey);
-      if (user.sentKeys.length > 500) {
-        user.sentKeys = user.sentKeys.slice(-500);
+      if (!vapidReady || !user.subscription) {
+        // Not delivered: do not mark as sent, a later run must retry.
+        continue;
       }
-      stateChanged = true;
-
-      if (vapidReady && user.subscription) {
-        try {
-          await webpush.sendNotification(
-            user.subscription,
-            JSON.stringify({
-              title: notif.title,
-              body: notif.body,
-              url: `/?product=${encodeURIComponent(notif.productId)}`,
-              tag: dedupeKey,
-            })
-          );
-          notificationsDispatched += 1;
-        } catch (err) {
-          console.error('Web Push send error for user', user.userId, err);
+      try {
+        await sendPushWithTimeout(
+          user.subscription,
+          JSON.stringify({
+            title: notif.title,
+            body: notif.body,
+            url: `/?product=${encodeURIComponent(notif.productId)}`,
+            tag: dedupeKey,
+          })
+        );
+        // Mark as sent only after a successful delivery.
+        user.sentKeys.push(dedupeKey);
+        if (user.sentKeys.length > 500) {
+          user.sentKeys = user.sentKeys.slice(-500);
         }
+        stateChanged = true;
+        notificationsDispatched += 1;
+      } catch (err) {
+        if (isGoneSubscriptionError(err)) {
+          delete user.subscription;
+          stateChanged = true;
+          console.warn('Web Push subscription gone, removed for user', user.userId);
+          break;
+        }
+        console.error('Web Push send error for user', user.userId, err);
       }
     }
   }

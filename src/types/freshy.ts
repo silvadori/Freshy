@@ -106,6 +106,9 @@ export interface UserPreferences {
 
 export interface OfflineMutation {
   id: string;
+  // Owner of the mutation. Optional only for legacy queued entries written
+  // before this field existed; new mutations always carry it.
+  userId?: string;
   type: 'create' | 'update' | 'delete';
   productId: string;
   payload?: Partial<Product>;
