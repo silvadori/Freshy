@@ -39,7 +39,7 @@ function timingSafeCompare(a: string, b: string): boolean {
 
 /**
  * Express application shared by the local server (server.ts) and the
- * Vercel serverless function (api/index.ts). It only registers API routes;
+ * Vercel serverless function (api/index.mts). It only registers API routes;
  * static files and the SPA fallback are handled by the host (Vite/Express
  * locally, Vercel rewrites in production).
  */
