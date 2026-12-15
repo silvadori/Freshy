@@ -9,6 +9,7 @@ import { assessProductSafety, getTodayDateString } from '../lib/expiration.js';
 import {
   DEFAULT_RECIPE_PREFERENCES,
   generateFallbackRecipes,
+  lowStockRecipeMessage,
   matchesIngredientName,
   normalizeFoodText,
   prioritizeActiveIngredients,
@@ -32,7 +33,7 @@ function recipeCacheKey(parts: unknown): string {
   const text = JSON.stringify(parts);
   let hash = 5381;
   for (let i = 0; i < text.length; i++) hash = ((hash << 5) + hash + text.charCodeAt(i)) >>> 0;
-  return `r${hash.toString(36)}-${text.length}`;
+  return `r2-${hash.toString(36)}-${text.length}`;
 }
 
 export function resetRecipeCacheForTests(): void {
@@ -232,6 +233,7 @@ export async function suggestRecipesFromInventory(input: {
       recipes: generateFallbackRecipes(prioritized, prefs, todayDateStr),
       prioritizedIngredients: prioritized,
       source: 'fallback',
+      message: lowStockRecipeMessage(prioritized.length),
     };
   }
 
@@ -242,6 +244,7 @@ export async function suggestRecipesFromInventory(input: {
       category: item.product.categoryId,
       quantity: item.product.quantity,
       unit: item.product.unit,
+      expirationDate: item.product.expirationDate,
       daysRemaining: item.daysRemaining,
       urgency: item.urgencyLabel,
       storage: item.product.storageLocation,
@@ -258,9 +261,12 @@ export async function suggestRecipesFromInventory(input: {
   const systemInstruction = [
     'Tu es un chef cuisinier anti-gaspillage expert pour Freshy.',
     'Réponds STRICTEMENT en français avec un objet JSON conforme au schéma fourni.',
-    'Propose exactement 3 recettes réalistes, savoureuses et faisables à la maison, descriptions courtes et étapes concises.',
+    prioritized.length <= 2
+      ? 'Le stock est très pauvre : propose 1 ou 2 idées simples uniquement avec les produits listés, sans inventer de plat complet.'
+      : 'Propose exactement 3 recettes réalistes, savoureuses et faisables à la maison, descriptions courtes et étapes concises.',
+    'LISTE FERMÉE : inventaire_actif_trie est la seule source d’ingrédients principaux. Copie les noms de produits exactement comme ils y figurent, avec leurs quantités et dates. N’invente aucun produit.',
     'RÈGLE CRITIQUE 1 : Priorise au maximum les ingrédients dont daysRemaining <= 3 (aujourd’hui, demain, ou sous 3 jours).',
-    'RÈGLE CRITIQUE 2 : Dans availableIngredients, n’inscris QUE des ingrédients présents dans inventaire_actif_trie (ou explicitement déclarés dans pantryStaples). Tout autre ingrédient (sel, huile, épices non déclarés, accompagnements) DOIT aller dans missingIngredients.',
+    'RÈGLE CRITIQUE 2 : Dans availableIngredients, n’inscris QUE des ingrédients présents dans inventaire_actif_trie (ou explicitement déclarés dans pantryStaples), noms exacts. Dans missingIngredients, seuls des assaisonnements mineurs sont tolérés (sel, poivre, huile, épices, herbes, ail, citron), 3 maximum. Tout ingrédient principal absent de la liste fermée est INTERDIT partout : titre, description, ingrédients et étapes. Une recette qui cite un produit absent sera rejetée.',
     'RÈGLE CRITIQUE 3 : Respecte ABSOLUMENT les allergies et intolérances : n’inclus aucun allergène déclaré ni dérivé dans aucune recette.',
     'RÈGLE CRITIQUE 4 : Choisis imageTheme parmi exactement : "gratin", "tajine", "saumon", "omelette", "bol_sucre".',
     'RÈGLE CRITIQUE 5 : difficulty doit être exactement "Facile", "Moyen" ou "Difficile".',
@@ -271,7 +277,7 @@ export async function suggestRecipesFromInventory(input: {
   ].join('\n');
 
   const userPrompt = JSON.stringify({
-    objectif: 'Proposer exactement 3 recettes maximisant la consommation des ingrédients proches de leur date limite.',
+    objectif: prioritized.length <= 2 ? 'Proposer des idées simples uniquement avec les produits listés, stock très pauvre.' : 'Proposer exactement 3 recettes maximisant la consommation des ingrédients proches de leur date limite, uniquement avec les produits listés.',
     inventaire_actif_trie: inventoryPromptList,
     preferences: {
       cuisine: prefs.cuisine === 'all' ? 'Libre (Marocaine, Méditerranéenne ou Internationale)' : prefs.cuisine,
@@ -324,6 +330,7 @@ export async function suggestRecipesFromInventory(input: {
         recipes: generateFallbackRecipes(prioritized, prefs, todayDateStr),
         prioritizedIngredients: prioritized,
         source: 'fallback',
+        message: lowStockRecipeMessage(prioritized.length),
       };
     }
 
@@ -331,6 +338,7 @@ export async function suggestRecipesFromInventory(input: {
       recipes: validated.slice(0, 3),
       prioritizedIngredients: prioritized,
       source: 'ai',
+      message: lowStockRecipeMessage(prioritized.length),
     };
     if (recipeCache.size >= 50) recipeCache.delete(recipeCache.keys().next().value as string);
     recipeCache.set(cacheKey, { savedAt: Date.now(), result });
@@ -341,6 +349,7 @@ export async function suggestRecipesFromInventory(input: {
       recipes: generateFallbackRecipes(prioritized, prefs, todayDateStr),
       prioritizedIngredients: prioritized,
       source: 'fallback',
+      message: lowStockRecipeMessage(prioritized.length),
     };
   }
 }

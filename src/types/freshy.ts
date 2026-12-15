@@ -139,6 +139,12 @@ export interface RecipeIngredient {
   isPantryStaple?: boolean;
 }
 
+export interface RecipeProductImage {
+  productId: string;
+  name: string;
+  imageUrl: string;
+}
+
 export interface Recipe {
   id: string;
   title: string;
@@ -149,6 +155,8 @@ export interface Recipe {
   difficulty: RecipeDifficulty;
   servings: number;
   imageTheme: RecipeImageTheme;
+  // Photos réelles des produits du stock utilisés, jamais une photo de plat générique.
+  productImages?: RecipeProductImage[];
   availableIngredients: RecipeIngredient[];
   missingIngredients: RecipeIngredient[];
   ingredientsToPrioritize: string[];
