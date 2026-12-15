@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import express from 'express';
-import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
+import { requireAuth, type AuthRequest } from '../middleware/auth.js';
 import {
   getVapidPublicKey,
   isValidPushEndpoint,
@@ -11,8 +11,8 @@ import {
   upsertUserSchedule,
   upsertUserSubscription,
   type SyncedProductEntry,
-} from './scheduler.ts';
-import { registerRecipeRoutes } from './recipe-routes.ts';
+} from './scheduler.js';
+import { registerRecipeRoutes } from './recipe-routes.js';
 
 // Simple per-user sliding-window rate limit for push endpoints.
 const pushRateLimitHits = new Map<string, number[]>();
@@ -39,7 +39,7 @@ function timingSafeCompare(a: string, b: string): boolean {
 
 /**
  * Express application shared by the local server (server.ts) and the
- * Vercel serverless function (api/[...path].ts). It only registers API routes;
+ * Vercel serverless function (api/index.ts). It only registers API routes;
  * static files and the SPA fallback are handled by the host (Vite/Express
  * locally, Vercel rewrites in production).
  */

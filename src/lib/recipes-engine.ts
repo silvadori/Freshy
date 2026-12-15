@@ -7,13 +7,13 @@ import type {
   RecipeImageTheme,
   RecipeIngredient,
   RecipePreferences,
-} from '../types/freshy.ts';
+} from '../types/freshy.js';
 import {
   addDaysToDateString,
   assessProductSafety,
   calculateDaysRemaining,
   getTodayDateString,
-} from './expiration.ts';
+} from './expiration.js';
 
 export const DEFAULT_RECIPE_PREFERENCES: RecipePreferences = {
   cuisine: 'all',

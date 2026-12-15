@@ -3,8 +3,8 @@ import express from 'express';
 import cron from 'node-cron';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
-import { createApp } from './src/server/app.ts';
-import { runScheduledExpirationCheck } from './src/server/scheduler.ts';
+import { createApp } from './src/server/app.js';
+import { runScheduledExpirationCheck } from './src/server/scheduler.js';
 
 dotenv.config();
 
