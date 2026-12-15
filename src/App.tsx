@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Bell,
@@ -63,7 +63,8 @@ import { DashboardView } from './components/DashboardView.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { InventoryView, type StatusFilter } from './components/InventoryView.tsx';
 import { ProductDetailModal } from './components/ProductDetailModal.tsx';
-import { ProfileNotificationsView } from './components/ProfileNotificationsView.tsx';
+import { NotificationsView } from './components/NotificationsView.tsx';
+import { ProfileSettingsView } from './components/ProfileSettingsView.tsx';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { PWAInstallBanner } from './components/PWAInstallBanner.tsx';
 import { RecipeDetailModal } from './components/RecipeDetailModal.tsx';
@@ -72,6 +73,25 @@ function FreshyAppShell() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [activeView, setActiveView] = useState<AppView>('dashboard');
+  const notificationsButtonRef = useRef<HTMLButtonElement>(null);
+  const profileButtonRef = useRef<HTMLButtonElement>(null);
+
+  // Échap ferme les écrans notifications et profil et rend le focus au
+  // bouton qui les a ouverts, cloche ou profil.
+  useEffect(() => {
+    if (activeView !== 'notifications' && activeView !== 'profile') return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      const opener =
+        activeView === 'notifications'
+          ? notificationsButtonRef.current
+          : profileButtonRef.current;
+      setActiveView('dashboard');
+      opener?.focus();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeView]);
   const [inventoryCategoryFilter, setInventoryCategoryFilter] = useState<CategoryId | 'all'>(
     'all'
   );
@@ -477,7 +497,8 @@ function FreshyAppShell() {
     inventory: 'Mes produits',
     cook: 'À cuisiner',
     categories: 'Catégories',
-    profile: 'Profil & Notifications',
+    notifications: 'Notifications',
+    profile: 'Profil et paramètres',
   };
 
   const navItems: Array<{ id: AppView; label: string; icon: typeof Home }> = [
@@ -485,6 +506,7 @@ function FreshyAppShell() {
     { id: 'inventory', label: 'Mes produits', icon: Package },
     { id: 'cook', label: 'À cuisiner', icon: ChefHat },
     { id: 'categories', label: 'Catégories', icon: LayoutGrid },
+    { id: 'notifications', label: 'Notifications', icon: Bell },
     { id: 'profile', label: 'Profil', icon: UserIcon },
   ];
 
@@ -536,7 +558,7 @@ function FreshyAppShell() {
                     <Icon className="w-4 h-4 shrink-0" />
                     <span>{item.label}</span>
                   </span>
-                  {item.id === 'profile' && unreadNotifications > 0 && (
+                  {item.id === 'notifications' && unreadNotifications > 0 && (
                     <span className="font-mono text-xs font-semibold tabular-nums text-[#E45C5C]">
                       {unreadNotifications}
                     </span>
@@ -571,9 +593,15 @@ function FreshyAppShell() {
 
           <div className="flex items-center gap-2 shrink-0">
             <button
+              ref={notificationsButtonRef}
               type="button"
-              onClick={() => setActiveView('profile')}
-              aria-label="Ouvrir le centre de notifications"
+              onClick={() => setActiveView('notifications')}
+              aria-label={
+                unreadNotifications > 0
+                  ? `Ouvrir les notifications, ${unreadNotifications} non lue${unreadNotifications > 1 ? 's' : ''}`
+                  : 'Ouvrir les notifications'
+              }
+              aria-current={activeView === 'notifications' ? 'page' : undefined}
               className="relative min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-white border border-[#202923]/10 text-[#202923] hover:border-[#2E7D5B]/40 transition-colors"
             >
               <Bell className="w-4 h-4" />
@@ -583,15 +611,17 @@ function FreshyAppShell() {
                 </span>
               )}
             </button>
-            {/* Profil en haut à droite sur mobile, à côté des notifications,
-                pour centrer le bouton plus dans la barre du bas. Sur bureau,
-                le profil reste dans la barre latérale. */}
+            {/* Profil en haut à droite, à côté de la cloche notifications :
+                la cloche ouvre les notifications, le profil ouvre les
+                paramètres. Sur mobile, cela centre aussi le bouton plus
+                dans la barre du bas. */}
             <button
+              ref={profileButtonRef}
               type="button"
               onClick={() => setActiveView('profile')}
-              aria-label="Ouvrir le profil"
+              aria-label="Ouvrir le profil et les paramètres"
               aria-current={activeView === 'profile' ? 'page' : undefined}
-              className={`lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border transition-colors ${
+              className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border transition-colors ${
                 activeView === 'profile'
                   ? 'bg-[#E8F3EC] border-[#2E7D5B]/40 text-[#2E7D5B]'
                   : 'bg-white border-[#202923]/10 text-[#202923] hover:border-[#2E7D5B]/40'
@@ -711,16 +741,21 @@ function FreshyAppShell() {
             />
           )}
 
-          {activeView === 'profile' && (
-            <ProfileNotificationsView
-              user={user}
+          {activeView === 'notifications' && (
+            <NotificationsView
               notifications={notifications}
+              onMarkNotificationRead={handleMarkNotificationRead}
+              onMarkAllRead={handleMarkAllRead}
+            />
+          )}
+
+          {activeView === 'profile' && (
+            <ProfileSettingsView
+              user={user}
               preferences={preferences}
               onSignIn={handleSignIn}
               onSignOut={handleSignOut}
               onUpdatePreferences={handleUpdatePreferences}
-              onMarkNotificationRead={handleMarkNotificationRead}
-              onMarkAllRead={handleMarkAllRead}
               onRunDailyCheck={handleRunDailyCheck}
             />
           )}
