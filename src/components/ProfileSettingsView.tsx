@@ -144,8 +144,8 @@ export function ProfileSettingsView({
               </p>
             ) : (
               <p className="mt-1 text-sm text-[#7A847D]">
-                Mode local hors ligne actif. Connectez votre compte Google pour sauvegarder et
-                synchroniser vos produits entre appareils.
+                Connectez votre compte Google pour sauvegarder et synchroniser vos
+                produits entre appareils.
               </p>
             )}
           </div>
