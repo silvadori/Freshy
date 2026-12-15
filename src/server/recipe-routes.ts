@@ -17,7 +17,8 @@ import {
   suggestRecipesFromInventory,
 } from './recipes.js';
 import {
-  generateRecipeDishImage,
+  generateRecipeDishImageWithReason,
+  type RecipeDishImageResult,
   type RecipeImageInput,
 } from './recipe-image.js';
 
@@ -373,7 +374,7 @@ export interface RecipeRoutesDependencies {
   imageRateLimiter?: SlidingWindowRateLimiter;
   suggestFn?: typeof suggestRecipesFromInventory;
   substituteFn?: typeof suggestIngredientSubstitutions;
-  imageFn?: typeof generateRecipeDishImage;
+  imageFn?: typeof generateRecipeDishImageWithReason;
 }
 
 export function registerRecipeRoutes(
@@ -391,7 +392,7 @@ export function registerRecipeRoutes(
   );
   const suggestFn = deps.suggestFn ?? suggestRecipesFromInventory;
   const substituteFn = deps.substituteFn ?? suggestIngredientSubstitutions;
-  const imageFn = deps.imageFn ?? generateRecipeDishImage;
+  const imageFn = deps.imageFn ?? generateRecipeDishImageWithReason;
 
   app.post(
     '/api/recipes/suggest',
@@ -463,10 +464,15 @@ export function registerRecipeRoutes(
         return;
       }
       try {
-        const image = await imageFn(validation.data);
+        const result: RecipeDishImageResult = await imageFn(validation.data);
+        const image = result.image;
         if (!image) {
           // Échec ou modèle indisponible : le client garde son en-tête actuel.
-          res.status(503).json({ error: 'Photo du plat indisponible pour le moment.' });
+          // La raison est exposée pour le diagnostic, sans aucun secret.
+          res.status(503).json({
+            error: 'Photo du plat indisponible pour le moment.',
+            reason: result.reason ?? 'unknown',
+          });
           return;
         }
         res.setHeader('Cache-Control', 'private, max-age=86400');

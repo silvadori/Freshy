@@ -3,7 +3,36 @@ import { GoogleGenAI, Modality } from '@google/genai';
 // Photo du plat proposé, générée par Gemini Image à partir de la recette
 // validée (titre + ingrédients réels du stock). Jamais de prompt libre :
 // le serveur construit le prompt, le client n'envoie que titre et ingrédients.
-export const GEMINI_IMAGE_MODEL = 'gemini-2.5-flash-image';
+// Modèles image par ordre de préférence : le plus récent et le moins cher
+// d'abord, repli sur l'ancien. Aucun n'a de quota gratuit API : sans
+// facturation activée sur le projet de la clé, Google répond 429 limite 0.
+export const GEMINI_IMAGE_MODELS = [
+  'gemini-3.1-flash-lite-image',
+  'gemini-2.5-flash-image',
+] as const;
+export const GEMINI_IMAGE_MODEL = GEMINI_IMAGE_MODELS[0];
+
+export type RecipeImageFailureReason =
+  | 'no_api_key'
+  | 'quota_or_billing'
+  | 'model_unavailable'
+  | 'timeout'
+  | 'no_image_returned'
+  | 'unknown';
+
+export interface RecipeDishImageResult {
+  image: RecipeDishImage | null;
+  reason?: RecipeImageFailureReason;
+  model?: string;
+}
+
+function classifyImageError(err: unknown): RecipeImageFailureReason {
+  const text = err instanceof Error ? `${err.name} ${err.message}` : String(err);
+  if (/429|RESOURCE_EXHAUSTED|quota|billing|free_tier|limit: 0/i.test(text)) return 'quota_or_billing';
+  if (/404|NOT_FOUND|not supported|not available/i.test(text)) return 'model_unavailable';
+  if (/abort|timeout|timed out/i.test(text)) return 'timeout';
+  return 'unknown';
+}
 const IMAGE_TIMEOUT_MS = 45_000;
 const IMAGE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const IMAGE_CACHE_MAX_ENTRIES = 30;
@@ -24,7 +53,7 @@ export interface RecipeImageInput {
 }
 
 const imageCache = new Map<string, { savedAt: number; image: RecipeDishImage }>();
-const inFlightImages = new Map<string, Promise<RecipeDishImage | null>>();
+const inFlightImages = new Map<string, Promise<RecipeDishImageResult>>();
 
 export function resetRecipeImageCacheForTests(): void {
   imageCache.clear();
@@ -78,52 +107,70 @@ function getGeminiClient(): RecipeImageAiClientLike | null {
   }) as unknown as RecipeImageAiClientLike;
 }
 
-export async function generateRecipeDishImage(
+export async function generateRecipeDishImageWithReason(
   input: RecipeImageInput,
   aiClient?: RecipeImageAiClientLike | null
-): Promise<RecipeDishImage | null> {
+): Promise<RecipeDishImageResult> {
   const key = recipeImageFingerprint(input);
   const cached = imageCache.get(key);
   if (cached && Date.now() - cached.savedAt < IMAGE_CACHE_TTL_MS) {
-    return { ...cached.image, cached: true };
+    return { image: { ...cached.image, cached: true } };
   }
   const inFlight = inFlightImages.get(key);
   if (inFlight) return inFlight;
 
   const ai = aiClient !== undefined ? aiClient : getGeminiClient();
-  if (!ai) return null;
+  if (!ai) {
+    console.warn(JSON.stringify({ event: 'recipe_image_failed', reason: 'no_api_key' }));
+    return { image: null, reason: 'no_api_key' };
+  }
 
-  const task = (async (): Promise<RecipeDishImage | null> => {
+  const task = (async (): Promise<RecipeDishImageResult> => {
+    let lastReason: RecipeImageFailureReason = 'no_image_returned';
     try {
-      const startedAt = Date.now();
-      const response = await ai.models.generateContent({
-        model: GEMINI_IMAGE_MODEL,
-        contents: buildRecipeImagePrompt(input),
-        config: {
-          responseModalities: [Modality.IMAGE],
-          imageConfig: { aspectRatio: '4:3', imageSize: '1K' },
-          abortSignal: AbortSignal.timeout(IMAGE_TIMEOUT_MS),
-        },
-      });
-      console.info(`Gemini recipe image ${GEMINI_IMAGE_MODEL} ${Date.now() - startedAt}ms`);
-
-      const parts = response.candidates?.[0]?.content?.parts ?? [];
-      for (const part of parts) {
-        const mimeType = part.inlineData?.mimeType ?? '';
-        const data = part.inlineData?.data ?? '';
-        if (!ALLOWED_MIME_TYPES.has(mimeType)) continue;
-        if (!data || data.length > MAX_IMAGE_BASE64_LENGTH) continue;
-        const image: RecipeDishImage = { mimeType, dataBase64: data, cached: false };
-        if (imageCache.size >= IMAGE_CACHE_MAX_ENTRIES) {
-          imageCache.delete(imageCache.keys().next().value as string);
+      for (const model of GEMINI_IMAGE_MODELS) {
+        try {
+          const startedAt = Date.now();
+          const response = await ai.models.generateContent({
+            model,
+            contents: buildRecipeImagePrompt(input),
+            config: {
+              responseModalities: [Modality.IMAGE],
+              // Pas d'imageSize : gemini-2.5-flash-image le refuse.
+              imageConfig: { aspectRatio: '4:3' },
+              abortSignal: AbortSignal.timeout(IMAGE_TIMEOUT_MS),
+            },
+          });
+          const parts = response.candidates?.[0]?.content?.parts ?? [];
+          for (const part of parts) {
+            const mimeType = part.inlineData?.mimeType ?? '';
+            const data = part.inlineData?.data ?? '';
+            if (!ALLOWED_MIME_TYPES.has(mimeType)) continue;
+            if (!data || data.length > MAX_IMAGE_BASE64_LENGTH) continue;
+            const image: RecipeDishImage = { mimeType, dataBase64: data, cached: false };
+            if (imageCache.size >= IMAGE_CACHE_MAX_ENTRIES) {
+              imageCache.delete(imageCache.keys().next().value as string);
+            }
+            imageCache.set(key, { savedAt: Date.now(), image });
+            console.info(JSON.stringify({
+              event: 'recipe_image_ok', model, ms: Date.now() - startedAt,
+            }));
+            return { image, model };
+          }
+          lastReason = 'no_image_returned';
+          console.warn(JSON.stringify({ event: 'recipe_image_failed', model, reason: lastReason }));
+        } catch (err) {
+          lastReason = classifyImageError(err);
+          const message = err instanceof Error ? err.message.slice(0, 300) : String(err).slice(0, 300);
+          console.warn(JSON.stringify({
+            event: 'recipe_image_failed', model, reason: lastReason, message,
+          }));
+          // Quota ou facturation : l'autre modèle aura le même refus, inutile
+          // de brûler un second appel.
+          if (lastReason === 'quota_or_billing' || lastReason === 'timeout') break;
         }
-        imageCache.set(key, { savedAt: Date.now(), image });
-        return image;
       }
-      return null;
-    } catch (err) {
-      console.warn('Gemini recipe image generation failed, fallback header kept:', err);
-      return null;
+      return { image: null, reason: lastReason };
     } finally {
       inFlightImages.delete(key);
     }
@@ -131,4 +178,12 @@ export async function generateRecipeDishImage(
 
   inFlightImages.set(key, task);
   return task;
+}
+
+export async function generateRecipeDishImage(
+  input: RecipeImageInput,
+  aiClient?: RecipeImageAiClientLike | null
+): Promise<RecipeDishImage | null> {
+  const result = await generateRecipeDishImageWithReason(input, aiClient);
+  return result.image;
 }

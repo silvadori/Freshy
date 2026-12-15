@@ -58,7 +58,7 @@ export function RecipeDetailModal({
   const [servings, setServings] = useState(2);
   const [imgFailed, setImgFailed] = useState(false);
   const [dishFailed, setDishFailed] = useState(false);
-  const dishImage = useRecipeDishImage(recipe);
+  const { url: dishImage, pending: dishPending } = useRecipeDishImage(recipe);
 
   // Ingredient substitution UI state
   const [substitutingTarget, setSubstitutingTarget] = useState<{
@@ -320,6 +320,10 @@ export function RecipeDetailModal({
           {dishImage && !dishFailed ? (
             <span className="absolute top-3 left-3 rounded-lg bg-black/55 px-2 py-1 text-[11px] font-medium text-white">
               {AI_DISH_PHOTO_LABEL}
+            </span>
+          ) : dishPending ? (
+            <span className="absolute top-3 left-3 rounded-lg bg-black/55 px-2 py-1 text-[11px] font-medium text-white">
+              Photo du plat en préparation...
             </span>
           ) : null}
 

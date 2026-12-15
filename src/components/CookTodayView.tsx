@@ -51,7 +51,7 @@ interface CookTodayViewProps {
 function RecipeCardImage({ recipe, products }: { recipe: Recipe; products: Product[] }) {
   const [failed, setFailed] = useState(false);
   const [dishFailed, setDishFailed] = useState(false);
-  const dishImage = useRecipeDishImage(recipe);
+  const { url: dishImage, pending: dishPending } = useRecipeDishImage(recipe);
   const productImages = getRecipeProductImages(recipe, products);
   const gradient = RECIPE_THEME_GRADIENTS[recipe.imageTheme] ?? RECIPE_THEME_GRADIENTS.gratin;
   const ingredientNames = recipe.availableIngredients
@@ -91,7 +91,7 @@ function RecipeCardImage({ recipe, products }: { recipe: Recipe; products: Produ
           ))}
         </div>
         <span className="absolute bottom-2 left-2 rounded-lg bg-white/92 px-2 py-1 text-[11px] font-semibold text-[#202923]">
-          Vos produits
+          {dishPending ? 'Photo du plat en préparation...' : 'Vos produits'}
         </span>
       </div>
     );

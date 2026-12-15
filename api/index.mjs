@@ -110535,7 +110535,18 @@ async function suggestIngredientSubstitutions(input) {
 }
 
 // src/server/recipe-image.ts
-var GEMINI_IMAGE_MODEL = "gemini-2.5-flash-image";
+var GEMINI_IMAGE_MODELS = [
+  "gemini-3.1-flash-lite-image",
+  "gemini-2.5-flash-image"
+];
+var GEMINI_IMAGE_MODEL = GEMINI_IMAGE_MODELS[0];
+function classifyImageError(err) {
+  const text = err instanceof Error ? `${err.name} ${err.message}` : String(err);
+  if (/429|RESOURCE_EXHAUSTED|quota|billing|free_tier|limit: 0/i.test(text)) return "quota_or_billing";
+  if (/404|NOT_FOUND|not supported|not available/i.test(text)) return "model_unavailable";
+  if (/abort|timeout|timed out/i.test(text)) return "timeout";
+  return "unknown";
+}
 var IMAGE_TIMEOUT_MS = 45e3;
 var IMAGE_CACHE_TTL_MS = 24 * 60 * 60 * 1e3;
 var IMAGE_CACHE_MAX_ENTRIES = 30;
@@ -110573,46 +110584,68 @@ function getGeminiClient2() {
     httpOptions: { headers: { "User-Agent": "freshy-server" } }
   });
 }
-async function generateRecipeDishImage(input, aiClient) {
+async function generateRecipeDishImageWithReason(input, aiClient) {
   const key = recipeImageFingerprint(input);
   const cached = imageCache.get(key);
   if (cached && Date.now() - cached.savedAt < IMAGE_CACHE_TTL_MS) {
-    return { ...cached.image, cached: true };
+    return { image: { ...cached.image, cached: true } };
   }
   const inFlight = inFlightImages.get(key);
   if (inFlight) return inFlight;
   const ai = aiClient !== void 0 ? aiClient : getGeminiClient2();
-  if (!ai) return null;
+  if (!ai) {
+    console.warn(JSON.stringify({ event: "recipe_image_failed", reason: "no_api_key" }));
+    return { image: null, reason: "no_api_key" };
+  }
   const task = (async () => {
+    let lastReason = "no_image_returned";
     try {
-      const startedAt = Date.now();
-      const response = await ai.models.generateContent({
-        model: GEMINI_IMAGE_MODEL,
-        contents: buildRecipeImagePrompt(input),
-        config: {
-          responseModalities: [Modality.IMAGE],
-          imageConfig: { aspectRatio: "4:3", imageSize: "1K" },
-          abortSignal: AbortSignal.timeout(IMAGE_TIMEOUT_MS)
+      for (const model of GEMINI_IMAGE_MODELS) {
+        try {
+          const startedAt = Date.now();
+          const response = await ai.models.generateContent({
+            model,
+            contents: buildRecipeImagePrompt(input),
+            config: {
+              responseModalities: [Modality.IMAGE],
+              // Pas d'imageSize : gemini-2.5-flash-image le refuse.
+              imageConfig: { aspectRatio: "4:3" },
+              abortSignal: AbortSignal.timeout(IMAGE_TIMEOUT_MS)
+            }
+          });
+          const parts = response.candidates?.[0]?.content?.parts ?? [];
+          for (const part of parts) {
+            const mimeType = part.inlineData?.mimeType ?? "";
+            const data = part.inlineData?.data ?? "";
+            if (!ALLOWED_MIME_TYPES.has(mimeType)) continue;
+            if (!data || data.length > MAX_IMAGE_BASE64_LENGTH) continue;
+            const image = { mimeType, dataBase64: data, cached: false };
+            if (imageCache.size >= IMAGE_CACHE_MAX_ENTRIES) {
+              imageCache.delete(imageCache.keys().next().value);
+            }
+            imageCache.set(key, { savedAt: Date.now(), image });
+            console.info(JSON.stringify({
+              event: "recipe_image_ok",
+              model,
+              ms: Date.now() - startedAt
+            }));
+            return { image, model };
+          }
+          lastReason = "no_image_returned";
+          console.warn(JSON.stringify({ event: "recipe_image_failed", model, reason: lastReason }));
+        } catch (err) {
+          lastReason = classifyImageError(err);
+          const message2 = err instanceof Error ? err.message.slice(0, 300) : String(err).slice(0, 300);
+          console.warn(JSON.stringify({
+            event: "recipe_image_failed",
+            model,
+            reason: lastReason,
+            message: message2
+          }));
+          if (lastReason === "quota_or_billing" || lastReason === "timeout") break;
         }
-      });
-      console.info(`Gemini recipe image ${GEMINI_IMAGE_MODEL} ${Date.now() - startedAt}ms`);
-      const parts = response.candidates?.[0]?.content?.parts ?? [];
-      for (const part of parts) {
-        const mimeType = part.inlineData?.mimeType ?? "";
-        const data = part.inlineData?.data ?? "";
-        if (!ALLOWED_MIME_TYPES.has(mimeType)) continue;
-        if (!data || data.length > MAX_IMAGE_BASE64_LENGTH) continue;
-        const image = { mimeType, dataBase64: data, cached: false };
-        if (imageCache.size >= IMAGE_CACHE_MAX_ENTRIES) {
-          imageCache.delete(imageCache.keys().next().value);
-        }
-        imageCache.set(key, { savedAt: Date.now(), image });
-        return image;
       }
-      return null;
-    } catch (err) {
-      console.warn("Gemini recipe image generation failed, fallback header kept:", err);
-      return null;
+      return { image: null, reason: lastReason };
     } finally {
       inFlightImages.delete(key);
     }
@@ -110852,7 +110885,7 @@ function registerRecipeRoutes(app, deps = {}) {
   );
   const suggestFn = deps.suggestFn ?? suggestRecipesFromInventory;
   const substituteFn = deps.substituteFn ?? suggestIngredientSubstitutions;
-  const imageFn = deps.imageFn ?? generateRecipeDishImage;
+  const imageFn = deps.imageFn ?? generateRecipeDishImageWithReason;
   app.post(
     "/api/recipes/suggest",
     authMiddleware,
@@ -110917,9 +110950,13 @@ function registerRecipeRoutes(app, deps = {}) {
         return;
       }
       try {
-        const image = await imageFn(validation.data);
+        const result = await imageFn(validation.data);
+        const image = result.image;
         if (!image) {
-          res.status(503).json({ error: "Photo du plat indisponible pour le moment." });
+          res.status(503).json({
+            error: "Photo du plat indisponible pour le moment.",
+            reason: result.reason ?? "unknown"
+          });
           return;
         }
         res.setHeader("Cache-Control", "private, max-age=86400");
