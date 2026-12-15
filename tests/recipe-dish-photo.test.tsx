@@ -24,11 +24,13 @@ import {
 import { CookTodayView } from '../src/components/CookTodayView.tsx';
 import { DEFAULT_RECIPE_PREFERENCES } from '../src/lib/recipes-engine.ts';
 
+const dishImageMock = vi.fn(async (): Promise<string | null> => 'data:image/png;base64,AAAA');
 vi.mock('../src/lib/recipe-image-service.ts', async (importOriginal) => {
   const original = await importOriginal<typeof import('../src/lib/recipe-image-service.ts')>();
   return {
     ...original,
-    fetchRecipeDishImage: vi.fn(async () => 'data:image/png;base64,AAAA'),
+    fetchRecipeDishImage: (...args: unknown[]) =>
+      (dishImageMock as (...a: unknown[]) => Promise<string | null>)(...args),
   };
 });
 
@@ -59,6 +61,8 @@ describe('Photo IA du plat proposé', () => {
   beforeEach(() => {
     resetRecipeImageCacheForTests();
     resetRecipeImageClientCacheForTests();
+    dishImageMock.mockReset();
+    dishImageMock.mockResolvedValue('data:image/png;base64,AAAA');
   });
 
   it('prompt construit depuis le titre et les ingrédients réels, sans texte ni personne', () => {
@@ -178,6 +182,11 @@ describe('Photo IA du plat proposé', () => {
     expect(String(body.prompt)).toContain('aucun ingrédient absent');
     expect(body).not.toHaveProperty('width');
     expect(body).not.toHaveProperty('height');
+    // Régression production 2026-12-15 : FLUX.1 schnell REST rejette tout
+    // champ au-delà de prompt et steps, seed compris, en 400
+    // « Additional or unevaluated properties '/seed' ».
+    expect(body).not.toHaveProperty('seed');
+    expect(Object.keys(body).sort()).toEqual(['prompt', 'steps']);
   });
 
   it('serveur : échec Cloudflare, repli Gemini ; sans configuration, raison claire', async () => {
@@ -226,12 +235,13 @@ describe('Photo IA du plat proposé', () => {
 
   it('client : déduplique, met en cache mémoire, échec silencieux', async () => {
     const { fetchRecipeDishImage: mocked } = await import('../src/lib/recipe-image-service.ts');
-    expect(vi.isMockFunction(mocked)).toBe(true);
+    expect(typeof mocked).toBe('function');
     // Le service réel est testé via son empreinte stable.
     expect(recipeDishImageKey(recipe)).toBe(recipeDishImageKey({ ...recipe }));
     expect(recipeDishImageKey(recipe)).not.toBe(
       recipeDishImageKey({ ...recipe, title: 'Autre plat' })
     );
+    expect(recipeDishImageKey(recipe)).toMatch(/^dish-v3-/);
     expect(AI_DISH_PHOTO_LABEL).toBe('Photo générée par IA');
     await expect(fetchRecipeDishImage(recipe)).resolves.toContain('data:image/png');
   });
@@ -275,6 +285,60 @@ describe('Photo IA du plat proposé', () => {
     });
     expect(container.querySelector(`img[alt="Photo du plat : ${recipe.title}"]`)).not.toBeNull();
     expect(container.textContent).toContain(AI_DISH_PHOTO_LABEL);
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it('carte recette : échec photo visible et bouton réessayer relance', async () => {
+    dishImageMock.mockResolvedValueOnce(null);
+    dishImageMock.mockResolvedValueOnce('data:image/png;base64,BBBB');
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <CookTodayView
+          products={[
+            {
+              id: 'p1', userId: 'u1', name: 'Courgette', categoryId: 'vegetables',
+              expirationDate: '2026-12-16', purchaseDate: '2026-12-12', quantity: 2,
+              unit: 'piece', storageLocation: 'refrigerator', status: 'active',
+              createdAt: '2026-12-12T10:00:00.000Z', updatedAt: '2026-12-12T10:00:00.000Z',
+            } satisfies Product,
+          ]}
+          prioritizedIngredients={[]}
+          recipes={[recipe]}
+          favorites={[]}
+          preferences={DEFAULT_RECIPE_PREFERENCES}
+          loading={false}
+          source="ai"
+          onUpdatePreferences={() => {}}
+          onRegenerate={() => {}}
+          onSelectRecipe={() => {}}
+          onToggleFavorite={() => {}}
+          onSelectProduct={() => {}}
+          onAddProduct={() => {}}
+          onLoadSampleBasket={async () => {}}
+        />
+      );
+    });
+    await vi.waitFor(async () => {
+      await act(async () => { await Promise.resolve(); });
+      expect(container.textContent).toContain('Photo indisponible · Réessayer');
+    });
+    const retryButton = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Réessayer')
+    );
+    expect(retryButton).toBeTruthy();
+    await act(async () => {
+      retryButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      await Promise.resolve();
+    });
+    await vi.waitFor(async () => {
+      await act(async () => { await Promise.resolve(); });
+      expect(container.querySelector(`img[alt="Photo du plat : ${recipe.title}"]`)).not.toBeNull();
+    });
+    expect(dishImageMock).toHaveBeenCalledTimes(2);
     act(() => root.unmount());
     container.remove();
   });

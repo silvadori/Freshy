@@ -84,18 +84,9 @@ export function recipeImageFingerprint(input: RecipeImageInput): string {
   for (let i = 0; i < normalized.length; i++) {
     hash = ((hash << 5) + hash + normalized.charCodeAt(i)) >>> 0;
   }
-  // v2 : fournisseur Cloudflare, ne pas resservir les anciens échecs ni les
-  // images Gemini mises en cache par la v1.
-  return `dish-v2-${hash.toString(36)}-${normalized.length}`;
-}
-
-function recipeImageSeed(input: RecipeImageInput): number {
-  const fingerprint = recipeImageFingerprint(input);
-  let hash = 0;
-  for (let i = 0; i < fingerprint.length; i++) {
-    hash = ((hash << 5) - hash + fingerprint.charCodeAt(i)) >>> 0;
-  }
-  return (hash % 999_999_999) + 1;
+  // v3 : requête Cloudflare corrigée, ne pas resservir les anciens échecs
+  // ni les images mises en cache par les versions précédentes.
+  return `dish-v3-${hash.toString(36)}-${normalized.length}`;
 }
 
 export function buildRecipeImagePrompt(input: RecipeImageInput): string {
@@ -203,9 +194,11 @@ async function tryCloudflareImage(
     deps.cloudflareFetch ?? ((url, init) => fetch(url, init));
   const startedAt = Date.now();
   try {
-    // FLUX.1 schnell sur Workers AI n'expose pas width/height : prompt,
-    // steps (4 par défaut, 8 max) et seed. La composition 4:3 est demandée
-    // dans le prompt et la carte recadre en object-cover.
+    // FLUX.1 schnell sur Workers AI REST n'accepte que prompt et steps.
+    // Tout champ supplémentaire, seed compris, est rejeté en 400
+    // « Additional or unevaluated properties », malgré l'exemple seed de la
+    // documentation Cloudflare. La composition 4:3 est demandée dans le
+    // prompt et la carte recadre en object-cover.
     const response = await fetchFn(
       `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${CLOUDFLARE_IMAGE_MODEL}`,
       {
@@ -217,7 +210,6 @@ async function tryCloudflareImage(
         body: JSON.stringify({
           prompt: buildRecipeImagePrompt(input),
           steps: CLOUDFLARE_IMAGE_STEPS,
-          seed: recipeImageSeed(input),
         }),
         signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS),
       }

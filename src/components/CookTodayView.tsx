@@ -51,7 +51,7 @@ interface CookTodayViewProps {
 function RecipeCardImage({ recipe, products }: { recipe: Recipe; products: Product[] }) {
   const [failed, setFailed] = useState(false);
   const [dishFailed, setDishFailed] = useState(false);
-  const { url: dishImage, pending: dishPending } = useRecipeDishImage(recipe);
+  const { url: dishImage, pending: dishPending, failed: dishPhotoFailed, retry: retryDishPhoto } = useRecipeDishImage(recipe);
   const productImages = getRecipeProductImages(recipe, products);
   const gradient = RECIPE_THEME_GRADIENTS[recipe.imageTheme] ?? RECIPE_THEME_GRADIENTS.gratin;
   const ingredientNames = recipe.availableIngredients
@@ -90,9 +90,26 @@ function RecipeCardImage({ recipe, products }: { recipe: Recipe; products: Produ
             />
           ))}
         </div>
-        <span className="absolute bottom-2 left-2 rounded-lg bg-white/92 px-2 py-1 text-[11px] font-semibold text-[#202923]">
-          {dishPending ? 'Photo du plat en préparation...' : 'Vos produits'}
-        </span>
+        {dishPending ? (
+          <span className="absolute bottom-2 left-2 rounded-lg bg-white/92 px-2 py-1 text-[11px] font-semibold text-[#202923]">
+            Photo du plat en préparation...
+          </span>
+        ) : dishPhotoFailed ? (
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              retryDishPhoto();
+            }}
+            className="absolute bottom-2 left-2 min-h-[36px] rounded-lg bg-white/95 px-2.5 py-1 text-[11px] font-semibold text-[#202923] shadow-sm"
+          >
+            Photo indisponible · Réessayer
+          </button>
+        ) : (
+          <span className="absolute bottom-2 left-2 rounded-lg bg-white/92 px-2 py-1 text-[11px] font-semibold text-[#202923]">
+            Vos produits
+          </span>
+        )}
       </div>
     );
   }
@@ -110,6 +127,22 @@ function RecipeCardImage({ recipe, products }: { recipe: Recipe; products: Produ
           Avec : {ingredientNames.join(' · ')}
         </span>
       )}
+      {dishPending ? (
+        <span className="rounded-lg bg-white/92 px-2 py-1 text-[11px] font-semibold text-[#202923]">
+          Photo du plat en préparation...
+        </span>
+      ) : dishPhotoFailed ? (
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            retryDishPhoto();
+          }}
+          className="min-h-[36px] rounded-lg bg-white/95 px-2.5 py-1 text-[11px] font-semibold text-[#202923] shadow-sm"
+        >
+          Photo indisponible · Réessayer
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -733,14 +766,12 @@ export function CookTodayView({
                 className="group flex flex-col rounded-3xl bg-white border border-[#202923]/8 shadow-[0_2px_10px_rgba(32,41,35,0.04)] overflow-hidden hover:border-[#2E7D5B]/35 transition-colors"
               >
                 <div className="relative aspect-[4/3] bg-[#F8F9F6] overflow-hidden">
-                  <button
-                    type="button"
+                  <div
                     onClick={() => onSelectRecipe(recipe)}
-                    className="block h-full w-full text-left focus-visible:outline-none"
-                    aria-label={`Ouvrir la recette ${recipe.title}`}
+                    className="block h-full w-full cursor-pointer text-left"
                   >
                     <RecipeCardImage recipe={recipe} products={products} />
-                  </button>
+                  </div>
 
                   <button
                     type="button"
