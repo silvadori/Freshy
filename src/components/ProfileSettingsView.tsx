@@ -21,7 +21,7 @@ import {
   unsubscribeFromWebPush,
   type PushStatusInfo,
 } from '../lib/push-client.ts';
-import { PWAInstallButton } from './PWAInstallButton.tsx';
+import { ProfileInstallSection } from './PWAInstallButton.tsx';
 
 interface ProfileSettingsViewProps {
   user: User | null;
@@ -151,7 +151,6 @@ export function ProfileSettingsView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <PWAInstallButton />
             {user ? (
               <button
                 type="button"
@@ -176,6 +175,8 @@ export function ProfileSettingsView({
           </div>
         </div>
       </section>
+
+      <ProfileInstallSection />
 
       {/* Notification Preferences & Web Push */}
       <section className="rounded-3xl bg-white p-5 sm:p-6 border border-[#202923]/8 shadow-[0_1px_4px_rgba(32,41,35,0.04)] space-y-5">

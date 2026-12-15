@@ -114,6 +114,34 @@ export interface ContexteAffichage {
  * d'installer existe, invite native sur Android et Chrome ou
  * instructions manuelles sur iOS, et délai de refus écoulé.
  */
+export type EtatBoutonInstallation = 'installee' | 'native' | 'ios' | 'indisponible';
+
+export interface ContexteBoutonInstallation {
+  installee: boolean;
+  ios: boolean;
+  inviteNativeDisponible: boolean;
+}
+
+/**
+ * État du bouton « Installer l'application » dans le Profil.
+ * Contrairement à la bannière, cette section reste toujours visible :
+ * chaque plateforme reçoit une action ou une explication claire.
+ */
+export function etatBoutonInstallation(
+  contexte: ContexteBoutonInstallation
+): EtatBoutonInstallation {
+  if (contexte.installee) {
+    return 'installee';
+  }
+  if (contexte.inviteNativeDisponible) {
+    return 'native';
+  }
+  if (contexte.ios) {
+    return 'ios';
+  }
+  return 'indisponible';
+}
+
 export function doitAfficherInvite(contexte: ContexteAffichage): boolean {
   if (!contexte.mobile || contexte.installee) {
     return false;

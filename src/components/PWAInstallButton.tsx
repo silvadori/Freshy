@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Download, Share, PlusSquare, WifiOff, X } from 'lucide-react';
+import { CheckCircle2, Download, Share, PlusSquare, WifiOff, X } from 'lucide-react';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall.ts';
+import { etatBoutonInstallation } from '../lib/pwa-install.ts';
 
 export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
@@ -104,6 +105,142 @@ export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
   }
 
   return null;
+}
+
+/**
+ * Section « Installer l'application » du Profil.
+ * Toujours visible, contrairement au bouton compact qui se masque :
+ * invite native sur Android et Chrome, étapes manuelles sur iOS,
+ * message clair si le navigateur ne propose pas encore l'installation,
+ * et état confirmé si l'application est déjà installée.
+ */
+export function ProfileInstallSection() {
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const [showIOSSteps, setShowIOSSteps] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const etat = etatBoutonInstallation({
+    installee: isInstalled,
+    ios: isIOS,
+    inviteNativeDisponible: isInstallable,
+  });
+
+  const lancerInstallation = async () => {
+    if (installing) return;
+    setInstalling(true);
+    setFeedback(null);
+    try {
+      const acceptee = await install();
+      setFeedback(
+        acceptee
+          ? 'Installation acceptée. Freshy va apparaître sur votre écran d’accueil.'
+          : 'Installation non terminée. Vous pourrez réessayer depuis cette section.'
+      );
+    } finally {
+      setInstalling(false);
+    }
+  };
+
+  const expliquerIndisponible = () => {
+    setFeedback(
+      'Ce navigateur ne propose pas encore l’installation. Réessayez dans Chrome, ou vérifiez si Freshy est déjà installée sur cet appareil.'
+    );
+  };
+
+  return (
+    <section
+      aria-labelledby="installer-application-titre"
+      className="rounded-3xl bg-white p-5 sm:p-6 border border-[#202923]/8 shadow-[0_1px_4px_rgba(32,41,35,0.04)]"
+    >
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#E8F3EC] text-[#2E7D5B]">
+            <Download className="w-5 h-5" />
+          </span>
+          <div>
+            <h2
+              id="installer-application-titre"
+              className="font-display text-lg font-semibold text-[#202923]"
+            >
+              Installer l’application
+            </h2>
+            <p className="mt-1 text-sm text-[#7A847D] leading-relaxed">
+              {etat === 'installee'
+                ? 'Freshy est installée sur cet appareil et s’ouvre en plein écran.'
+                : 'Ajoutez Freshy à votre écran d’accueil pour l’ouvrir comme une application et recevoir vos rappels.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="shrink-0">
+          {etat === 'installee' ? (
+            <button
+              type="button"
+              disabled
+              className="min-h-[44px] px-4 rounded-xl bg-[#E8F3EC] text-[#2E7D5B] text-sm font-semibold flex items-center gap-2 whitespace-nowrap cursor-default"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              Application déjà installée
+            </button>
+          ) : etat === 'native' ? (
+            <button
+              type="button"
+              onClick={() => void lancerInstallation()}
+              disabled={installing}
+              aria-busy={installing}
+              className="min-h-[44px] px-4 rounded-xl bg-[#2E7D5B] text-white text-sm font-semibold hover:bg-[#25664A] transition-colors flex items-center gap-2 whitespace-nowrap disabled:opacity-60 disabled:cursor-wait"
+            >
+              <Download className="w-4 h-4" />
+              {installing ? 'Installation en cours...' : 'Installer l’application'}
+            </button>
+          ) : etat === 'ios' ? (
+            <button
+              type="button"
+              onClick={() => setShowIOSSteps((visible) => !visible)}
+              aria-expanded={showIOSSteps}
+              className="min-h-[44px] px-4 rounded-xl bg-[#2E7D5B] text-white text-sm font-semibold hover:bg-[#25664A] transition-colors flex items-center gap-2 whitespace-nowrap"
+            >
+              <Download className="w-4 h-4" />
+              Installer l’application
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={expliquerIndisponible}
+              className="min-h-[44px] px-4 rounded-xl border border-[#2E7D5B]/30 bg-[#E8F3EC] text-[#2E7D5B] text-sm font-semibold hover:bg-[#2E7D5B]/15 transition-colors flex items-center gap-2 whitespace-nowrap"
+            >
+              <Download className="w-4 h-4" />
+              Installer l’application
+            </button>
+          )}
+        </div>
+      </div>
+
+      {etat === 'ios' && showIOSSteps && (
+        <ol className="mt-4 space-y-2.5 rounded-2xl bg-[#F8F9F6] p-4 text-sm text-[#202923]">
+          <li>
+            1. Dans Safari, touchez <Share className="inline w-4 h-4 text-[#2E7D5B]" />{' '}
+            <strong>Partager</strong>.
+          </li>
+          <li>
+            2. Touchez <PlusSquare className="inline w-4 h-4 text-[#2E7D5B]" />{' '}
+            <strong>Sur l’écran d’accueil</strong>, puis confirmez avec <strong>Ajouter</strong>.
+          </li>
+          <li>3. Ouvrez Freshy depuis la nouvelle icône sur votre écran d’accueil.</li>
+        </ol>
+      )}
+
+      {feedback && (
+        <div
+          role="status"
+          className="mt-4 rounded-xl bg-[#E8F3EC] border border-[#2E7D5B]/20 px-4 py-3 text-xs font-medium text-[#202923]"
+        >
+          {feedback}
+        </div>
+      )}
+    </section>
+  );
 }
 
 export function OfflineIndicator() {
