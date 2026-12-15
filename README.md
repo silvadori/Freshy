@@ -55,7 +55,7 @@ L'application démarre sur http://localhost:3000.
 | `VAPID_SUBJECT` | Contact des notifications push, au format `mailto:...` |
 | `CRON_SECRET` | Secret qui protège l'endpoint de vérification planifiée des expirations |
 
-La configuration web Firebase se trouve dans `firebase-applet-config.json`. Ce sont des identifiants publics de projet, pas des secrets : la protection réelle vient des règles Firestore (`firestore.rules`), qui refusent tout accès par défaut et vérifient le propriétaire de chaque document. Pensez aussi à restreindre la clé dans la console Google Cloud.
+La configuration web Firebase se trouve dans `firebase-config.json` : projet dédié `freshy-23162`, base Firestore `(default)`, Authentication Google activée avec le domaine de production autorisé. Ce sont des identifiants publics de projet, pas des secrets : la protection réelle vient des règles Firestore (`firestore.rules`), qui refusent tout accès par défaut et vérifient le propriétaire de chaque document. Pensez aussi à restreindre la clé dans la console Google Cloud. Les règles se déploient dans la console Firebase, Firestore Database, Règles, en collant le contenu de `firestore.rules`, ou avec `firebase deploy --only firestore:rules`.
 
 ## Scripts
 
