@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Bell, ChefHat, Leaf, LogIn, Package } from 'lucide-react';
+import { Bell, ChefHat, LogIn, Package } from 'lucide-react';
 
 interface SignInScreenProps {
   errorBanner: string | null;
@@ -30,9 +30,7 @@ export function SignInScreen({ errorBanner, onSignIn }: SignInScreenProps) {
     <div className="min-h-screen bg-[#F8F9F6] text-[#202923] flex items-center justify-center px-4 py-10">
       <main className="w-full max-w-md rounded-3xl bg-white border border-[#202923]/8 shadow-[0_2px_12px_rgba(32,41,35,0.06)] p-6 sm:p-8">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#2E7D5B] text-white">
-            <Leaf className="w-5 h-5" />
-          </div>
+          <div className="h-10 w-10 overflow-hidden rounded-xl"><img src="/pwa-192x192.png" alt="" aria-hidden="true" className="h-full w-full object-cover rounded-[inherit]" /></div>
           <span className="font-display text-2xl font-bold tracking-tight">Freshy</span>
         </div>
 
@@ -97,9 +95,7 @@ export function AuthLoadingScreen() {
       role="status"
       aria-label="Chargement de Freshy"
     >
-      <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#2E7D5B] text-white animate-pulse">
-        <Leaf className="w-6 h-6" />
-      </div>
+      <div className="h-12 w-12 overflow-hidden rounded-2xl animate-pulse"><img src="/pwa-192x192.png" alt="" aria-hidden="true" className="h-full w-full object-cover rounded-[inherit]" /></div>
       <p className="text-sm font-medium text-[#7A847D]">Chargement de Freshy...</p>
     </div>
   );
