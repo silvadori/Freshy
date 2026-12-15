@@ -52,6 +52,38 @@ export interface RecipeServiceFetchDeps {
   isSignedIn?: () => Promise<boolean>;
   isOnline?: () => boolean;
   todayDateStr?: string;
+  forceRefresh?: boolean;
+  timeoutMs?: number;
+}
+
+const RECIPE_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const CLIENT_TIMEOUT_MS = 25_000;
+const inFlightRecipeRequests = new Map<string, Promise<RecipeSuggestionResponse>>();
+
+export function recipeSuggestionsCacheKey(parts: unknown): string {
+  const text = JSON.stringify(parts);
+  let hash = 5381;
+  for (let i = 0; i < text.length; i++) hash = ((hash << 5) + hash + text.charCodeAt(i)) >>> 0;
+  return `freshy:recipes_cache:v1:${hash.toString(36)}-${text.length}`;
+}
+
+function readRecipeCache(key: string): RecipeSuggestionResponse | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { savedAt?: number; response?: RecipeSuggestionResponse };
+    if (!parsed.savedAt || Date.now() - parsed.savedAt > RECIPE_CACHE_TTL_MS) return null;
+    if (!parsed.response || !Array.isArray(parsed.response.recipes) || parsed.response.recipes.length === 0) return null;
+    return parsed.response;
+  } catch { return null; }
+}
+
+function writeRecipeCache(key: string, response: RecipeSuggestionResponse): void {
+  try {
+    if (typeof window === 'undefined' || response.source !== 'ai') return;
+    window.localStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), response }));
+  } catch { /* quota */ }
 }
 
 export interface InventoryPersistenceDeps {
@@ -391,6 +423,43 @@ export async function fetchRecipeSuggestions(
 ): Promise<RecipeSuggestionResponse> {
   const cleanPrefs = sanitizeRecipePreferences(preferences);
   const todayDateStr = deps.todayDateStr ?? getTodayDateString();
+  const fingerprint = {
+    todayDateStr,
+    prefs: cleanPrefs,
+    excludeTitles: excludeTitles.slice(0, 12),
+    products: products
+      .filter((p) => p.status === 'active' && p.quantity > 0)
+      .map((p) => [p.id, p.name, p.quantity, p.unit, p.expirationDate, p.expirationType ?? '', p.packageStatus ?? '', p.packagingDamaged ?? false, p.coldChainBroken ?? false, p.ddmReviewedUsable ?? false])
+      .sort(),
+  };
+  const cacheKey = recipeSuggestionsCacheKey(fingerprint);
+  if (!deps.forceRefresh) {
+    const cached = readRecipeCache(cacheKey);
+    if (cached) {
+      // Revalider contre le stock et les allergies actuels avant affichage.
+      const prioritized = prioritizeActiveIngredients(products, { todayDateStr, includeExpired: cleanPrefs.includeExpired });
+      const blockedProducts = products.filter((p) => p.status === 'active' && p.quantity > 0 && !assessProductSafety(p, todayDateStr).canUseInRecipes);
+      const validated = validateAndNormalizeRecipes(cached.recipes as RawRecipeCandidate[], prioritized, cleanPrefs, { blockedProducts, todayDateStr });
+      if (validated.length > 0) return { recipes: validated, source: cached.source };
+    }
+    const pending = inFlightRecipeRequests.get(cacheKey);
+    if (pending) return pending;
+  }
+  const request = fetchRecipeSuggestionsInternal(products, preferences, excludeTitles, deps)
+    .then((response) => { writeRecipeCache(cacheKey, response); return response; })
+    .finally(() => { inFlightRecipeRequests.delete(cacheKey); });
+  inFlightRecipeRequests.set(cacheKey, request);
+  return request;
+}
+
+async function fetchRecipeSuggestionsInternal(
+  products: Product[],
+  preferences: RecipePreferences,
+  excludeTitles: string[] = [],
+  deps: RecipeServiceFetchDeps = {}
+): Promise<RecipeSuggestionResponse> {
+  const cleanPrefs = sanitizeRecipePreferences(preferences);
+  const todayDateStr = deps.todayDateStr ?? getTodayDateString();
   const prioritized = prioritizeActiveIngredients(products, {
     todayDateStr,
     includeExpired: cleanPrefs.includeExpired,
@@ -434,6 +503,7 @@ export async function fetchRecipeSuggestions(
   try {
     const response = await fetchImpl('/api/recipes/suggest', {
       method: 'POST',
+      signal: AbortSignal.timeout(deps.timeoutMs ?? CLIENT_TIMEOUT_MS),
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         products: prioritized.map((p) => p.product),
@@ -490,10 +560,14 @@ export async function fetchRecipeSuggestions(
       source: locallyValidated.length > 0 && data.source === 'ai' ? 'ai' : 'fallback',
       message: data.message,
     };
-  } catch {
+  } catch (err) {
+    const timedOut = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
     return {
       recipes: generateFallbackRecipes(prioritized, cleanPrefs, todayDateStr),
       source: 'fallback',
+      message: timedOut
+        ? 'Le chef IA met trop de temps à répondre : recettes calculées localement à partir de votre stock.'
+        : undefined,
     };
   }
 }
