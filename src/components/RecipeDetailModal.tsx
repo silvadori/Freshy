@@ -26,7 +26,7 @@ import {
   requestIngredientSubstitution,
   type SubstitutionResult,
 } from '../lib/recipes-service.ts';
-import { getRecipeImageUrl, RECIPE_THEME_GRADIENTS } from '../lib/recipe-images.ts';
+import { getRecipeProductImages, RECIPE_THEME_GRADIENTS } from '../lib/recipe-images.ts';
 
 interface RecipeDetailModalProps {
   recipe: Recipe | null;
@@ -242,7 +242,7 @@ export function RecipeDetailModal({
     }
   };
 
-  const imgUrl = getRecipeImageUrl(recipe.imageTheme);
+  const productImages = getRecipeProductImages(recipe, products);
   const gradient = RECIPE_THEME_GRADIENTS[recipe.imageTheme] ?? RECIPE_THEME_GRADIENTS.gratin;
 
   return (
@@ -255,22 +255,32 @@ export function RecipeDetailModal({
       <div className="relative w-full sm:max-w-2xl max-h-[92vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl overflow-hidden">
         {/* Top Hero Photo */}
         <div className="relative h-52 sm:h-64 shrink-0 bg-[#F8F9F6] overflow-hidden">
-          {imgFailed ? (
-            <div
-              className={`h-full w-full bg-gradient-to-br ${gradient} flex flex-col items-center justify-center`}
-            >
-              <UtensilsCrossed className="w-10 h-10 text-[#2E7D5B]/70" />
+          {productImages.length > 0 && !imgFailed ? (
+            <div className={`grid h-full w-full ${productImages.length > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+              {productImages.slice(0, 2).map((img) => (
+                <img
+                  key={img.productId}
+                  src={img.imageUrl}
+                  alt={img.name}
+                  referrerPolicy="no-referrer"
+                  onError={() => setImgFailed(true)}
+                  className="h-full w-full object-cover"
+                />
+              ))}
             </div>
           ) : (
-            <img
-              src={imgUrl}
-              alt={recipe.title}
-              referrerPolicy="no-referrer"
-              onError={() => setImgFailed(true)}
-              className="h-full w-full object-cover"
-            />
+            <div
+              className={`h-full w-full bg-gradient-to-br ${gradient} flex flex-col items-center justify-center gap-2 p-6 text-center`}
+            >
+              <UtensilsCrossed className="w-10 h-10 text-[#2E7D5B]/70" />
+              <span className="text-xs text-[#202923]/65">
+                Avec : {recipe.availableIngredients.filter((i) => i.productId).map((i) => i.name).slice(0, 4).join(' · ')}
+              </span>
+            </div>
           )}
-          <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent" />
+          {productImages.length > 0 && !imgFailed ? (
+            <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent" />
+          ) : null}
 
           <div className="absolute top-3 right-3 flex items-center gap-2">
             <button
@@ -295,8 +305,8 @@ export function RecipeDetailModal({
             </button>
           </div>
 
-          <div className="absolute bottom-4 left-5 right-5 text-white">
-            <div className="text-xs font-medium text-white/85 flex items-center gap-2">
+          <div className={`absolute bottom-4 left-5 right-5 ${productImages.length > 0 && !imgFailed ? 'text-white' : 'text-[#202923]'}`}>
+            <div className={`text-xs font-medium flex items-center gap-2 ${productImages.length > 0 && !imgFailed ? 'text-white/85' : 'text-[#202923]/70'}`}>
               <span>{recipe.cuisine}</span>
               <span aria-hidden="true">·</span>
               <span>{recipe.difficulty}</span>

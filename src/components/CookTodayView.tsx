@@ -25,7 +25,7 @@ import {
   COMMON_ALLERGIES,
   COMMON_PANTRY_STAPLES,
 } from '../lib/recipes-engine.ts';
-import { getRecipeImageUrl, RECIPE_THEME_GRADIENTS } from '../lib/recipe-images.ts';
+import { getRecipeProductImages, RECIPE_THEME_GRADIENTS } from '../lib/recipe-images.ts';
 import { CategoryIcon } from './CategoryIcon.tsx';
 
 interface CookTodayViewProps {
@@ -46,32 +46,51 @@ interface CookTodayViewProps {
   onLoadSampleBasket: () => Promise<void>;
 }
 
-function RecipeCardImage({ recipe }: { recipe: Recipe }) {
+function RecipeCardImage({ recipe, products }: { recipe: Recipe; products: Product[] }) {
   const [failed, setFailed] = useState(false);
-  const imgUrl = getRecipeImageUrl(recipe.imageTheme);
+  const productImages = getRecipeProductImages(recipe, products);
   const gradient = RECIPE_THEME_GRADIENTS[recipe.imageTheme] ?? RECIPE_THEME_GRADIENTS.gratin;
+  const ingredientNames = recipe.availableIngredients
+    .filter((ing) => ing.productId)
+    .map((ing) => ing.name)
+    .slice(0, 4);
 
-  if (failed) {
+  if (productImages.length > 0 && !failed) {
     return (
-      <div
-        className={`h-full w-full bg-gradient-to-br ${gradient} flex flex-col items-center justify-center p-4 text-center`}
-      >
-        <UtensilsCrossed className="w-8 h-8 text-[#2E7D5B]/70 mb-2" />
-        <span className="font-display text-sm font-semibold text-[#202923]/80 line-clamp-2">
-          {recipe.title}
+      <div className="relative h-full w-full">
+        <div className={`grid h-full w-full ${productImages.length > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+          {productImages.slice(0, 2).map((img) => (
+            <img
+              key={img.productId}
+              src={img.imageUrl}
+              alt={img.name}
+              referrerPolicy="no-referrer"
+              onError={() => setFailed(true)}
+              className="h-full w-full object-cover"
+            />
+          ))}
+        </div>
+        <span className="absolute bottom-2 left-2 rounded-lg bg-white/92 px-2 py-1 text-[11px] font-semibold text-[#202923]">
+          Vos produits
         </span>
       </div>
     );
   }
 
   return (
-    <img
-      src={imgUrl}
-      alt={recipe.title}
-      referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
-      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
-    />
+    <div
+      className={`h-full w-full bg-gradient-to-br ${gradient} flex flex-col items-center justify-center p-5 text-center gap-2`}
+    >
+      <UtensilsCrossed className="w-8 h-8 text-[#2E7D5B]/70" />
+      <span className="font-display text-base font-bold text-[#202923]/85 line-clamp-2 text-balance">
+        {recipe.title}
+      </span>
+      {ingredientNames.length > 0 && (
+        <span className="text-xs text-[#202923]/65 line-clamp-2">
+          Avec : {ingredientNames.join(' · ')}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -700,7 +719,7 @@ export function CookTodayView({
                     className="block h-full w-full text-left focus-visible:outline-none"
                     aria-label={`Ouvrir la recette ${recipe.title}`}
                   >
-                    <RecipeCardImage recipe={recipe} />
+                    <RecipeCardImage recipe={recipe} products={products} />
                   </button>
 
                   <button
@@ -759,9 +778,7 @@ export function CookTodayView({
                       <div className="text-[#7A847D] tabular-nums">
                         {recipe.missingIngredients.length === 0
                           ? 'Tous les ingrédients sont déjà dans votre cuisine'
-                          : `${recipe.missingIngredients.length} ingrédient${
-                              recipe.missingIngredients.length > 1 ? 's' : ''
-                            } complémentaire${recipe.missingIngredients.length > 1 ? 's' : ''}`}
+                          : `À acheter (assaisonnement) : ${recipe.missingIngredients.map((i) => i.name).join(', ')}`}
                       </div>
                     </div>
 

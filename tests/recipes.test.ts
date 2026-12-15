@@ -120,23 +120,31 @@ describe('Smart Ingredient Prioritization & Recipe Engine', () => {
       },
     ];
 
+    // La truffe, ingrédient principal absent du stock, fait rejeter la
+    // recette entière ; le gratin au fromage est rejeté pour le lactose.
     const validated = validateAndNormalizeRecipes(rawCandidates, prioritized, prefsNoLactose);
-    expect(validated).toHaveLength(1);
-    expect(validated[0].title).toBe('Poêlée tomate courgette express');
+    expect(validated).toHaveLength(0);
 
-    // Only real inventory items + declared pantryStaples stay in availableIngredients
-    const availNames = validated[0].availableIngredients.map((i) => i.name);
-    expect(availNames).toContain('Tomate');
+    // Sans la truffe, la même recette passe : noms exacts du stock dans les
+    // disponibles, sel non déclaré en « à acheter » (assaisonnement mineur).
+    const clean = validateAndNormalizeRecipes(
+      [{
+        ...rawCandidates[1],
+        availableIngredients: rawCandidates[1].availableIngredients.filter(
+          (i) => i.name !== 'Truffe noire'
+        ),
+      }],
+      prioritized,
+      prefsNoLactose
+    );
+    expect(clean).toHaveLength(1);
+    const availNames = clean[0].availableIngredients.map((i) => i.name);
+    expect(availNames).toContain('Tomate grappe');
     expect(availNames).toContain('Courgette');
     expect(availNames).toContain("Huile d'olive");
     expect(availNames).not.toContain('Sel');
-    expect(availNames).not.toContain('Truffe noire');
-
-    // Unverified salt & hallucinated truffle were moved to missingIngredients
-    const missingNames = validated[0].missingIngredients.map((i) => i.name);
-    expect(missingNames).toContain('Sel');
-    expect(missingNames).toContain('Truffe noire');
-    expect(validated[0].urgentItemsCount).toBe(2);
+    expect(clean[0].missingIngredients.map((i) => i.name)).toEqual(['Sel']);
+    expect(clean[0].urgentItemsCount).toBe(2);
   });
 
   it('generates 3 to 5 deterministic fallback recipes respecting allergies and prioritizing urgent items', () => {
@@ -220,18 +228,40 @@ describe('Smart Ingredient Prioritization & Recipe Engine', () => {
       DEFAULT_RECIPE_PREFERENCES
     );
 
-    expect(validated).toHaveLength(1);
-    const availNames = validated[0].availableIngredients.map((i) => i.name);
-    const missingNames = validated[0].missingIngredients.map((i) => i.name);
+    // Le lait, ingrédient principal absent (la laitue ne le remplace pas),
+    // fait rejeter la recette.
+    expect(validated).toHaveLength(0);
 
-    expect(availNames).toContain('Laitue');
-    expect(availNames).toContain('Olives');
+    const clean = validateAndNormalizeRecipes(
+      [{
+        title: 'Salade méditerranéenne croquante',
+        description: 'Salade fraîche aux olives et laitue.',
+        cuisine: 'Méditerranéenne',
+        prepTimeMinutes: 8,
+        cookTimeMinutes: 0,
+        difficulty: 'Facile',
+        servings: 2,
+        availableIngredients: [
+          { name: 'Laitue', quantity: 1, unit: 'pièce' },
+          { name: 'Olives', quantity: 50, unit: 'g' },
+          { name: "Huile d'olive", quantity: 1, unit: 'c. à soupe' },
+          { name: 'Jus de citron', quantity: 1, unit: 'c. à soupe' },
+        ],
+        missingIngredients: [],
+        instructions: ['Mélanger tous les ingrédients.'],
+      }],
+      prioritized,
+      DEFAULT_RECIPE_PREFERENCES
+    );
+    expect(clean).toHaveLength(1);
+    const availNames = clean[0].availableIngredients.map((i) => i.name);
+    const missingNames = clean[0].missingIngredients.map((i) => i.name);
+    // Noms exacts du stock, dérivés jamais présentés comme disponibles.
+    expect(availNames).toContain('Laitue iceberg');
+    expect(availNames).toContain('Olives vertes');
     expect(availNames).not.toContain("Huile d'olive");
-    expect(availNames).not.toContain('Lait');
     expect(availNames).not.toContain('Jus de citron');
-
     expect(missingNames).toContain("Huile d'olive");
-    expect(missingNames).toContain('Lait');
     expect(missingNames).toContain('Jus de citron');
   });
 

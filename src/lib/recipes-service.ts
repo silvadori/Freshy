@@ -10,6 +10,7 @@ import {
   DEFAULT_RECIPE_PREFERENCES,
   computeInventoryAfterPreparation,
   generateFallbackRecipes,
+  lowStockRecipeMessage,
   normalizeFoodText,
   prioritizeActiveIngredients,
   recipeContainsAllergy,
@@ -64,7 +65,20 @@ export function recipeSuggestionsCacheKey(parts: unknown): string {
   const text = JSON.stringify(parts);
   let hash = 5381;
   for (let i = 0; i < text.length; i++) hash = ((hash << 5) + hash + text.charCodeAt(i)) >>> 0;
-  return `freshy:recipes_cache:v1:${hash.toString(36)}-${text.length}`;
+  return `freshy:recipes_cache:v2:${hash.toString(36)}-${text.length}`;
+}
+
+// Ancien cache v1 : contenait des recettes non strictement limitées au stock.
+function purgeOldRecipeCaches(): void {
+  try {
+    if (typeof window === 'undefined') return;
+    const oldKeys: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k?.startsWith('freshy:recipes_cache:v1:')) oldKeys.push(k);
+    }
+    oldKeys.forEach((k) => window.localStorage.removeItem(k));
+  } catch { /* ignore */ }
 }
 
 function readRecipeCache(key: string): RecipeSuggestionResponse | null {
@@ -208,6 +222,11 @@ function sanitizeFavoriteRecipe(recipe: Recipe): Recipe {
     difficulty: recipe.difficulty,
     servings: Math.max(1, Math.min(12, Math.round(Number(recipe.servings) || 2))),
     imageTheme: recipe.imageTheme,
+    productImages: Array.isArray(recipe.productImages)
+      ? recipe.productImages
+          .filter((img) => img && typeof img.imageUrl === 'string' && img.imageUrl.startsWith('https://'))
+          .slice(0, 3)
+      : [],
     availableIngredients: Array.isArray(recipe.availableIngredients)
       ? recipe.availableIngredients.slice(0, 25)
       : [],
@@ -432,6 +451,7 @@ export async function fetchRecipeSuggestions(
       .map((p) => [p.id, p.name, p.quantity, p.unit, p.expirationDate, p.expirationType ?? '', p.packageStatus ?? '', p.packagingDamaged ?? false, p.coldChainBroken ?? false, p.ddmReviewedUsable ?? false])
       .sort(),
   };
+  purgeOldRecipeCaches();
   const cacheKey = recipeSuggestionsCacheKey(fingerprint);
   if (!deps.forceRefresh) {
     const cached = readRecipeCache(cacheKey);
@@ -484,7 +504,7 @@ async function fetchRecipeSuggestionsInternal(
     return {
       recipes: generateFallbackRecipes(prioritized, cleanPrefs, todayDateStr),
       source: 'fallback',
-      message: 'Mode hors ligne : suggestions calculées localement à partir de votre stock.',
+      message: lowStockRecipeMessage(prioritized.length) ?? 'Mode hors ligne : suggestions calculées localement à partir de votre stock.',
     };
   }
 
