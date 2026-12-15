@@ -82430,23 +82430,19 @@ var UserMetadata = import_auth.default.UserMetadata;
 var UserRecord = import_auth.default.UserRecord;
 var getAuth = import_auth.default.getAuth;
 
-// firebase-applet-config.json
-var firebase_applet_config_default = {
-  projectId: "dar-el-assafir-1717332093263",
-  appId: "1:631068445664:web:4c4c1a8781efc5759e7985",
-  apiKey: "AIzaSyA93CK4zxxcdYvfehsmH4u9sMsvhRbnfUU",
-  authDomain: "dar-el-assafir-1717332093263.firebaseapp.com",
-  firestoreDatabaseId: "ai-studio-1ccae33d-6f73-4a62-8f7d-d42f56befba6",
-  storageBucket: "dar-el-assafir-1717332093263.firebasestorage.app",
-  messagingSenderId: "631068445664",
-  measurementId: "",
-  oAuthClientId: "631068445664-r7ddltnmaftnccccknlvgc75ri456kgi.apps.googleusercontent.com",
-  recaptchaSiteKey: ""
+// firebase-config.json
+var firebase_config_default = {
+  apiKey: "AIzaSyAbpmjPurWfHrRpQnL56DI4WLyiRGTRNB0",
+  appId: "1:366181535663:web:165152cfa45cef4c42695a",
+  authDomain: "freshy-23162.firebaseapp.com",
+  messagingSenderId: "366181535663",
+  projectId: "freshy-23162",
+  storageBucket: "freshy-23162.firebasestorage.app"
 };
 
 // src/lib/firebase-admin.ts
 var adminApp = getApps().length ? getApp() : initializeApp({
-  projectId: firebase_applet_config_default.projectId
+  projectId: firebase_config_default.projectId
 });
 var adminAuth = getAuth(adminApp);
 

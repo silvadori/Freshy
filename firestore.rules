@@ -1,3 +1,8 @@
+// Règles Firestore du projet dédié freshy-23162, base (default).
+// Collections utilisées par le code : products, notifications,
+// userPreferences, userRecipeProfiles. Tout le reste est refusé.
+// À déployer dans la console Firebase, Firestore Database, Règles,
+// ou avec : firebase deploy --only firestore:rules
 rules_version = '2';
 
 service cloud.firestore {
@@ -206,23 +211,6 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
-    function isValidPushSubscription(data) {
-      return data.keys().hasAll(['userId', 'endpoint', 'p256dh', 'auth', 'createdAt']) &&
-      data.keys().hasOnly(['userId', 'endpoint', 'p256dh', 'auth', 'createdAt']) &&
-      data.userId is string &&
-      data.userId == request.auth.uid &&
-      isValidId(data.userId) &&
-      data.endpoint is string &&
-      data.endpoint.size() >= 10 &&
-      data.endpoint.size() <= 1000 &&
-      data.p256dh is string &&
-      data.p256dh.size() >= 10 &&
-      data.p256dh.size() <= 300 &&
-      data.auth is string &&
-      data.auth.size() >= 6 &&
-      data.auth.size() <= 100 &&
-      data.createdAt is timestamp;
-    }
 
     function isValidUserRecipeProfile(data) {
       return data.keys().hasAll([
@@ -389,22 +377,6 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && isValidId(userId) && userId == request.auth.uid;
     }
 
-    // -------------------------------------------------------------------------
-    // Push Subscriptions Collection
-    // -------------------------------------------------------------------------
-    match /pushSubscriptions/{subscriptionId} {
-      allow get: if isVerifiedUser() && isValidId(subscriptionId) && existing().userId == request.auth.uid;
-      allow list: if isVerifiedUser() && resource.data.userId == request.auth.uid;
-
-      allow create: if isVerifiedUser() &&
-        isValidId(subscriptionId) &&
-        isValidPushSubscription(incoming()) &&
-        incoming().createdAt == request.time;
-
-      allow update: if false;
-
-      allow delete: if isVerifiedUser() && isValidId(subscriptionId) && existing().userId == request.auth.uid;
-    }
 
     // -------------------------------------------------------------------------
     // User Recipe Profiles Collection (Preferences & Favorites Cross-Device Sync)
