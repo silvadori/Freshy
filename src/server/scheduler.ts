@@ -47,7 +47,13 @@ interface SchedulerState {
   users: Record<string, UserScheduleRecord>;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), '.data');
+// On Vercel the project filesystem is read-only and ephemeral: keep the
+// scheduler state in /tmp so writes succeed, knowing it does not survive
+// between function instances. Durable storage (Firestore) is still needed
+// for reliable Web Push reminders in production.
+const DATA_DIR = process.env.VERCEL
+  ? path.resolve('/tmp', 'freshy-data')
+  : path.resolve(process.cwd(), '.data');
 const STATE_FILE = path.resolve(DATA_DIR, 'scheduler-state.json');
 
 function ensureSafeStatePath(): string {
