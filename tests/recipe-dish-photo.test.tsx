@@ -8,6 +8,7 @@ import type { Product, Recipe } from '../src/types/freshy.ts';
 import {
   buildRecipeImagePrompt,
   generateRecipeDishImage,
+  generateRecipeDishImageWithReason,
   GEMINI_IMAGE_MODEL,
   resetRecipeImageCacheForTests,
 } from '../src/server/recipe-image.ts';
@@ -92,7 +93,7 @@ describe('Photo IA du plat proposé', () => {
     expect(calls[0].model).toBe(GEMINI_IMAGE_MODEL);
     const config = calls[0].config as Record<string, unknown>;
     expect(config.responseModalities).toEqual(['IMAGE']);
-    expect(config.imageConfig).toEqual({ aspectRatio: '4:3', imageSize: '1K' });
+    expect(config.imageConfig).toEqual({ aspectRatio: '4:3' });
 
     const second = await generateRecipeDishImage(input, aiClient);
     expect(second?.cached).toBe(true);
@@ -119,6 +120,18 @@ describe('Photo IA du plat proposé', () => {
     await expect(
       generateRecipeDishImage({ title: 'X', ingredients: ['Courgette'] }, noImage)
     ).resolves.toBeNull();
+    const quota = {
+      models: {
+        generateContent: async () => {
+          throw new Error('429 RESOURCE_EXHAUSTED free_tier limit: 0');
+        },
+      },
+    };
+    const quotaResult = await generateRecipeDishImageWithReason(
+      { title: 'Y', ingredients: ['Courgette'] }, quota
+    );
+    expect(quotaResult.image).toBeNull();
+    expect(quotaResult.reason).toBe('quota_or_billing');
   });
 
   it('validation endpoint : pas de prompt libre, bornes respectées', () => {

@@ -92,7 +92,17 @@ export async function fetchRecipeDishImage(
         }),
         signal: AbortSignal.timeout(deps.timeoutMs ?? CLIENT_IMAGE_TIMEOUT_MS),
       });
-      if (!response.ok) return null;
+      if (!response.ok) {
+        // Diagnostic minimal : la raison serveur part en console, l'écran
+        // garde son en-tête produits sans message d'erreur pour l'utilisateur.
+        try {
+          const payload = (await response.json()) as { reason?: string };
+          console.warn('Photo du plat indisponible, raison serveur :', payload.reason ?? response.status);
+        } catch {
+          console.warn('Photo du plat indisponible, statut :', response.status);
+        }
+        return null;
+      }
       const payload = (await response.json()) as {
         mimeType?: string;
         dataBase64?: string;
