@@ -1,8 +1,10 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -38,7 +40,57 @@ export const db = firestoreInstance;
 export const auth = getAuth(app);
 export const googleAuthProvider = new GoogleAuthProvider();
 
-export const signInWithGoogle = () => signInWithPopup(auth, googleAuthProvider);
+function isStandaloneOrMobile(): boolean {
+  if (typeof window === 'undefined') return false;
+  const standalone =
+    window.matchMedia('(display-mode: standalone)').matches ||
+    (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+  const mobile = /android|iphone|ipad|ipod/i.test(window.navigator.userAgent);
+  return standalone || mobile;
+}
+
+export async function signInWithGoogle(): Promise<void> {
+  // En PWA installée et sur mobile, la popup Google est souvent bloquée
+  // ou fermée par le navigateur : la redirection est le flux fiable.
+  if (isStandaloneOrMobile()) {
+    await signInWithRedirect(auth, googleAuthProvider);
+    return;
+  }
+  try {
+    await signInWithPopup(auth, googleAuthProvider);
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/popup-closed-by-user' ||
+      code === 'auth/cancelled-popup-request'
+    ) {
+      await signInWithRedirect(auth, googleAuthProvider);
+      return;
+    }
+    throw err;
+  }
+}
+
+export async function completeGoogleRedirectSignIn(): Promise<User | null> {
+  const result = await getRedirectResult(auth);
+  return result?.user ?? null;
+}
+
+export function describeAuthError(err: unknown): string {
+  const code = (err as { code?: string })?.code || '';
+  if (code === 'auth/unauthorized-domain') {
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'ce domaine';
+    return `Connexion Google bloquée : le domaine ${host} n'est pas autorisé dans Firebase Authentication. Ajoutez-le dans la console Firebase, Authentication, Settings, Authorized domains.`;
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Connexion Google impossible : vérifiez votre connexion internet puis réessayez.';
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return "Connexion Google désactivée dans Firebase Authentication. Activez le fournisseur Google dans la console Firebase.";
+  }
+  return `Connexion annulée ou impossible pour le moment${code ? ` (${code})` : ''}.`;
+}
 export const logOut = () => signOut(auth);
 
 export enum OperationType {
