@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Download, Leaf, PlusSquare, Share, X } from 'lucide-react';
+import { Download, PlusSquare, Share, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall.ts';
 import { DELAI_AFFICHAGE_INVITE_MS } from '../lib/pwa-install.ts';
 
@@ -54,9 +54,7 @@ export function PWAInstallBanner() {
       className="fixed inset-x-3 bottom-20 z-40 mx-auto max-w-md rounded-3xl border border-[#202923]/10 bg-white p-4 shadow-xl shadow-[#202923]/15 lg:bottom-6"
     >
       <div className="flex items-start gap-3">
-        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#2E7D5B] text-white">
-          <Leaf className="h-5 w-5" aria-hidden="true" />
-        </div>
+        <div className="h-11 w-11 shrink-0 overflow-hidden rounded-2xl"><img src="/pwa-192x192.png" alt="" aria-hidden="true" className="h-full w-full object-cover rounded-[inherit]" /></div>
         <div className="min-w-0 flex-1">
           <h2 className="font-display text-base font-semibold text-[#202923]">
             Installer Freshy

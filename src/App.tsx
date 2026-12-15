@@ -5,7 +5,6 @@ import {
   ChefHat,
   LayoutGrid,
   Home,
-  Leaf,
   Package,
   Plus,
   User as UserIcon,
@@ -583,9 +582,7 @@ function FreshyAppShell() {
       <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-[#202923]/8 px-4 py-6 justify-between">
         <div className="space-y-6">
           <div className="flex items-center gap-2.5 px-2">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#2E7D5B] text-white">
-              <Leaf className="w-5 h-5" />
-            </div>
+            <div className="h-9 w-9 overflow-hidden rounded-xl"><img src="/pwa-192x192.png" alt="" aria-hidden="true" className="h-full w-full object-cover rounded-[inherit]" /></div>
             <span className="font-display text-xl font-bold tracking-tight text-[#202923]">
               Freshy
             </span>
@@ -646,9 +643,7 @@ function FreshyAppShell() {
         {/* Compact Top Header (<= 56px on mobile) */}
         <header className="sticky top-0 z-30 h-14 bg-[#F8F9F6]/90 backdrop-blur-md border-b border-[#202923]/8 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="lg:hidden flex h-8 w-8 items-center justify-center rounded-lg bg-[#2E7D5B] text-white shrink-0">
-              <Leaf className="w-4 h-4" />
-            </div>
+            <div className="lg:hidden h-8 w-8 overflow-hidden rounded-lg shrink-0"><img src="/pwa-192x192.png" alt="" aria-hidden="true" className="h-full w-full object-cover rounded-[inherit]" /></div>
             <h1 className="font-display text-base sm:text-lg font-bold text-[#202923] truncate">
               <span className="lg:hidden">Freshy · </span>
               {pageTitles[activeView]}
