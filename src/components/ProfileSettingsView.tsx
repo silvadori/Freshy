@@ -43,6 +43,19 @@ export function ProfileSettingsView({
   const [pushStatus, setPushStatus] = useState<PushStatusInfo | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [busyPush, setBusyPush] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
+
+  const handleSignInClick = async () => {
+    if (signingIn) return;
+    setSigningIn(true);
+    try {
+      await onSignIn();
+    } finally {
+      // En cas de redirection, la page part vers Google avant ce
+      // point ; ce reset ne sert que si le départ échoue.
+      setSigningIn(false);
+    }
+  };
 
   useEffect(() => {
     void getPushStatusInfo().then(setPushStatus);
@@ -151,11 +164,13 @@ export function ProfileSettingsView({
             ) : (
               <button
                 type="button"
-                onClick={onSignIn}
-                className="min-h-[44px] px-4 rounded-xl bg-[#202923] text-white text-sm font-medium hover:bg-[#202923]/90 transition-colors flex items-center gap-2 whitespace-nowrap"
+                onClick={handleSignInClick}
+                disabled={signingIn}
+                aria-busy={signingIn}
+                className="min-h-[44px] px-4 rounded-xl bg-[#202923] text-white text-sm font-medium hover:bg-[#202923]/90 transition-colors flex items-center gap-2 whitespace-nowrap disabled:opacity-60 disabled:cursor-wait"
               >
                 <LogIn className="w-4 h-4" />
-                Connexion Google
+                {signingIn ? 'Connexion en cours...' : 'Connexion Google'}
               </button>
             )}
           </div>

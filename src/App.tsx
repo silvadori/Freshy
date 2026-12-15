@@ -176,10 +176,14 @@ function FreshyAppShell() {
 
   useEffect(() => {
     void testConnection();
-    void completeGoogleRedirectSignIn().catch((err) => {
-      console.error('Google redirect sign in failed:', err);
-      setErrorBanner(describeAuthError(err));
-    });
+    void completeGoogleRedirectSignIn()
+      .then((signedInUser) => {
+        if (signedInUser) showToast('Connexion réussie.');
+      })
+      .catch((err) => {
+        console.error('Google redirect sign in failed:', err);
+        setErrorBanner(describeAuthError(err));
+      });
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
@@ -421,8 +425,9 @@ function FreshyAppShell() {
 
   const handleSignIn = async () => {
     try {
+      // Redirection vers Google : la page quitte Freshy, le retour
+      // est traité au chargement par completeGoogleRedirectSignIn.
       await signInWithGoogle();
-      showToast('Connexion réussie.');
     } catch (err) {
       console.error('Sign in failed:', err);
       setErrorBanner(describeAuthError(err));
