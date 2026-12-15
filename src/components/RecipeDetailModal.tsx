@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Check,
@@ -17,6 +17,7 @@ import type {
   RecipePreferences,
 } from '../types/freshy.ts';
 import { UNIT_LABELS } from '../lib/categories.ts';
+import { calculateDaysRemaining } from '../lib/expiration.ts';
 import {
   buildInitialConsumptionSelections,
   scaleIngredientQuantity,
@@ -37,7 +38,8 @@ interface RecipeDetailModalProps {
   onUpdateRecipe: (updated: Recipe) => void;
   onConfirmPrepared: (
     recipe: Recipe,
-    selections: IngredientConsumptionSelection[]
+    selections: IngredientConsumptionSelection[],
+    submissionKey: string
   ) => Promise<void>;
 }
 
@@ -63,10 +65,13 @@ export function RecipeDetailModal({
   const [subLoading, setSubLoading] = useState(false);
   const [subOptions, setSubOptions] = useState<SubstitutionResult[]>([]);
 
-  // Preparation confirmation modal state
+  // Preparation confirmation modal state + synchronous double-submit guard
   const [showConfirmPrep, setShowConfirmPrep] = useState(false);
   const [selections, setSelections] = useState<IngredientConsumptionSelection[]>([]);
   const [savingPrep, setSavingPrep] = useState(false);
+  const [prepError, setPrepError] = useState<string | null>(null);
+  const submittingRef = useRef(false);
+  const submissionKeyRef = useRef<string>('');
 
   useEffect(() => {
     if (!recipe) return;
@@ -75,6 +80,9 @@ export function RecipeDetailModal({
     setSubstitutingTarget(null);
     setSubOptions([]);
     setShowConfirmPrep(false);
+    setPrepError(null);
+    submittingRef.current = false;
+    submissionKeyRef.current = '';
     setSelections(buildInitialConsumptionSelections(recipe));
   }, [recipe]);
 
@@ -92,6 +100,10 @@ export function RecipeDetailModal({
         consumedQuantity: Math.max(0.1, Math.round(capped * 10) / 10),
       };
     });
+    submissionKeyRef.current = `prep_${recipe.id}_${Date.now()}_${Math.random()
+      .toString(36)
+      .slice(2, 8)}`;
+    setPrepError(null);
     setSelections(initial);
     setShowConfirmPrep(true);
   };
@@ -114,14 +126,17 @@ export function RecipeDetailModal({
     setSubLoading(true);
     setSubOptions([]);
 
-    const opts = await requestIngredientSubstitution(
-      recipe.title,
-      name,
-      products,
-      preferences
-    );
-    setSubOptions(opts);
-    setSubLoading(false);
+    try {
+      const opts = await requestIngredientSubstitution(
+        recipe.title,
+        name,
+        products,
+        preferences
+      );
+      setSubOptions(opts);
+    } finally {
+      setSubLoading(false);
+    }
   };
 
   const handleApplySubstitution = (option: SubstitutionResult) => {
@@ -135,24 +150,60 @@ export function RecipeDetailModal({
       nextMissing.splice(substitutingTarget.index, 1);
     }
 
+    const matchedProduct = option.productId
+      ? products.find((p) => p.id === option.productId && p.status === 'active')
+      : undefined;
+    let matchedDays: number | undefined;
+    if (matchedProduct) {
+      try {
+        matchedDays = calculateDaysRemaining(matchedProduct.expirationDate);
+      } catch {
+        matchedDays = undefined;
+      }
+    }
+
+    const baseQty =
+      servings !== baseServings && servings > 0
+        ? Math.max(0.1, Math.round(((option.quantity * baseServings) / servings) * 10) / 10)
+        : option.quantity;
+
     const replacementItem = {
       name: option.name,
-      quantity: option.quantity,
+      quantity: baseQty,
       unit: option.unit,
-      productId: option.productId,
-      isUrgent: option.inInventory,
+      productId: matchedProduct?.id ?? option.productId,
+      daysRemaining: matchedDays,
+      isUrgent: typeof matchedDays === 'number' ? matchedDays <= 3 : false,
     };
 
-    if (option.inInventory) {
+    if (option.inInventory && replacementItem.productId) {
       nextAvailable.push(replacementItem);
     } else {
-      nextMissing.push(replacementItem);
+      nextMissing.push({
+        name: option.name,
+        quantity: baseQty,
+        unit: option.unit,
+      });
+    }
+
+    // Recompute urgent items count and prioritized ingredient list after substitution
+    const seenProductIds = new Set<string>();
+    const urgentNames: string[] = [];
+    for (const ing of nextAvailable) {
+      if (!ing.productId || seenProductIds.has(ing.productId)) continue;
+      seenProductIds.add(ing.productId);
+      const prod = products.find((p) => p.id === ing.productId);
+      if (prod && typeof ing.daysRemaining === 'number' && ing.daysRemaining <= 3) {
+        urgentNames.push(prod.name);
+      }
     }
 
     const updatedRecipe: Recipe = {
       ...recipe,
       availableIngredients: nextAvailable,
       missingIngredients: nextMissing,
+      ingredientsToPrioritize: urgentNames,
+      urgentItemsCount: urgentNames.length,
     };
     onUpdateRecipe(updatedRecipe);
     setSubstitutingTarget(null);
@@ -160,12 +211,26 @@ export function RecipeDetailModal({
   };
 
   const handleConfirmSubmit = async () => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setSavingPrep(true);
+    setPrepError(null);
     try {
-      await onConfirmPrepared(recipe, selections);
+      const key =
+        submissionKeyRef.current ||
+        `prep_${recipe.id}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      submissionKeyRef.current = key;
+      await onConfirmPrepared(recipe, selections, key);
       setShowConfirmPrep(false);
       onClose();
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Impossible de mettre à jour le stock pour le moment.';
+      setPrepError(msg);
     } finally {
+      submittingRef.current = false;
       setSavingPrep(false);
     }
   };
@@ -561,7 +626,9 @@ export function RecipeDetailModal({
                                       ? {
                                           ...item,
                                           consumedQuantity:
-                                            Number.isFinite(val) && val > 0 ? val : 0.1,
+                                            Number.isFinite(val) && val > 0
+                                              ? Math.min(product.quantity, val)
+                                              : 0.1,
                                         }
                                       : item
                                   )
@@ -581,11 +648,21 @@ export function RecipeDetailModal({
                 </div>
               )}
 
+              {prepError && (
+                <div
+                  role="alert"
+                  className="rounded-xl bg-[#FDECEC] border border-[#E45C5C]/30 px-3 py-2 text-xs text-[#C53030]"
+                >
+                  {prepError}
+                </div>
+              )}
+
               <div className="flex flex-wrap justify-end gap-2 pt-1">
                 <button
                   type="button"
+                  disabled={savingPrep}
                   onClick={() => setShowConfirmPrep(false)}
-                  className="min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold text-[#7A847D] hover:text-[#202923]"
+                  className="min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold text-[#7A847D] hover:text-[#202923] disabled:opacity-50"
                 >
                   Annuler
                 </button>

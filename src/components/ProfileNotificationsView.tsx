@@ -407,11 +407,19 @@ export function ProfileNotificationsView({
             {notifications.map((notif) => {
               const isRead = notif.status === 'read';
               const accent =
-                notif.notificationType === 'J-3'
+                notif.notificationType === 'J-3' || notif.notificationType === 'expired_ddm'
                   ? '#B4690E'
                   : notif.notificationType === 'J-1' || notif.notificationType === 'J-0'
                     ? '#C53030'
                     : '#9B2C2C';
+              const typeBadge =
+                notif.notificationType === 'expired_dlc'
+                  ? 'DLC dépassée'
+                  : notif.notificationType === 'expired_ddm'
+                    ? 'DDM dépassée'
+                    : notif.notificationType === 'expired'
+                      ? 'Date dépassée'
+                      : notif.notificationType;
 
               return (
                 <div
@@ -426,7 +434,7 @@ export function ProfileNotificationsView({
                         className="font-mono font-semibold"
                         style={{ color: accent }}
                       >
-                        {notif.notificationType}
+                        {typeBadge}
                       </span>
                       <span aria-hidden="true" className="text-[#7A847D]">·</span>
                       <span className="font-mono text-[#7A847D] tabular-nums">

@@ -34,6 +34,15 @@ describe('Smart Ingredient Prioritization & Recipe Engine', () => {
       makeProduct({ id: 'p_tomorrow', name: 'Œufs fermiers', categoryId: 'dairy', expirationDate: '2026-12-16' }),
       makeProduct({ id: 'p_today', name: 'Tomate grappe', expirationDate: '2026-12-15' }),
       makeProduct({ id: 'p_expired', name: 'Lait périmé', categoryId: 'dairy', expirationDate: '2026-12-13' }),
+      makeProduct({
+        id: 'p_expired_ddm_ok',
+        name: 'Pâtes DDM vérifiées',
+        categoryId: 'pantry_dry',
+        expirationDate: '2026-12-12',
+        expirationType: 'best_before',
+        postExpirationPolicy: 'check_before_consumption',
+        ddmReviewedUsable: true,
+      }),
       makeProduct({ id: 'p_consumed', name: 'Yaourt consommé', categoryId: 'dairy', expirationDate: '2026-12-15', status: 'consumed' }),
       makeProduct({ id: 'p_discarded', name: 'Salade jetée', expirationDate: '2026-12-15', status: 'discarded' }),
     ];
@@ -54,7 +63,8 @@ describe('Smart Ingredient Prioritization & Recipe Engine', () => {
       todayDateStr: TODAY,
       includeExpired: true,
     });
-    expect(withExpired.some((p) => p.product.id === 'p_expired')).toBe(true);
+    expect(withExpired.some((p) => p.product.id === 'p_expired')).toBe(false);
+    expect(withExpired.some((p) => p.product.id === 'p_expired_ddm_ok')).toBe(true);
   });
 
   it('validates AI recipe ingredients strictly against inventory & pantry staples and excludes declared allergies', () => {
@@ -174,5 +184,144 @@ describe('Smart Ingredient Prioritization & Recipe Engine', () => {
     expect(p2.status).toBe('consumed');
     expect(p3.quantity).toBe(1);
     expect(p3.status).toBe('active');
+  });
+
+  it('prevents culinary derivative false positives such as olive oil matching olives or milk matching lettuce', () => {
+    const products: Product[] = [
+      makeProduct({ id: 'p_olives', name: 'Olives vertes', expirationDate: '2026-12-16' }),
+      makeProduct({ id: 'p_laitue', name: 'Laitue iceberg', expirationDate: '2026-12-15' }),
+      makeProduct({ id: 'p_citron', name: 'Citron jaune', categoryId: 'fruits', expirationDate: '2026-12-17' }),
+    ];
+    const prioritized = prioritizeActiveIngredients(products, { todayDateStr: TODAY });
+
+    const validated = validateAndNormalizeRecipes(
+      [
+        {
+          title: 'Salade méditerranéenne croquante',
+          description: 'Salade fraîche aux olives et laitue.',
+          cuisine: 'Méditerranéenne',
+          prepTimeMinutes: 8,
+          cookTimeMinutes: 0,
+          difficulty: 'Facile',
+          servings: 2,
+          availableIngredients: [
+            { name: 'Laitue', quantity: 1, unit: 'pièce' },
+            { name: 'Olives', quantity: 50, unit: 'g' },
+            { name: "Huile d'olive", quantity: 1, unit: 'c. à soupe' },
+            { name: 'Lait', quantity: 100, unit: 'ml' },
+            { name: 'Jus de citron', quantity: 1, unit: 'c. à soupe' },
+          ],
+          missingIngredients: [],
+          instructions: ['Mélanger tous les ingrédients.'],
+        },
+      ],
+      prioritized,
+      DEFAULT_RECIPE_PREFERENCES
+    );
+
+    expect(validated).toHaveLength(1);
+    const availNames = validated[0].availableIngredients.map((i) => i.name);
+    const missingNames = validated[0].missingIngredients.map((i) => i.name);
+
+    expect(availNames).toContain('Laitue');
+    expect(availNames).toContain('Olives');
+    expect(availNames).not.toContain("Huile d'olive");
+    expect(availNames).not.toContain('Lait');
+    expect(availNames).not.toContain('Jus de citron');
+
+    expect(missingNames).toContain("Huile d'olive");
+    expect(missingNames).toContain('Lait');
+    expect(missingNames).toContain('Jus de citron');
+  });
+
+  it('enforces dietary regimes (Végétarien, Végan, Halal, Sans porc) in both AI validation and fallback recipes', () => {
+    const products: Product[] = [
+      makeProduct({ id: 'p_tom', name: 'Tomate grappe', expirationDate: '2026-12-15' }),
+      makeProduct({ id: 'p_cour', name: 'Courgette bio', expirationDate: '2026-12-16' }),
+      makeProduct({ id: 'p_fraise', name: 'Fraises', categoryId: 'fruits', expirationDate: '2026-12-16' }),
+      makeProduct({ id: 'p_saumon', name: 'Filet de saumon', categoryId: 'seafood', expirationDate: '2026-12-15' }),
+      makeProduct({ id: 'p_fromage', name: 'Fromage râpé', categoryId: 'dairy', expirationDate: '2026-12-15' }),
+    ];
+    const prioritized = prioritizeActiveIngredients(products, { todayDateStr: TODAY });
+
+    const validatedVegan = validateAndNormalizeRecipes(
+      [
+        {
+          title: 'Gratin courgette fromage',
+          description: 'Avec fromage fondant.',
+          cuisine: 'Méditerranéenne',
+          prepTimeMinutes: 10,
+          cookTimeMinutes: 20,
+          difficulty: 'Facile',
+          servings: 2,
+          availableIngredients: [
+            { name: 'Courgette', quantity: 1, unit: 'pièce' },
+            { name: 'Fromage râpé', quantity: 50, unit: 'g' },
+          ],
+          missingIngredients: [],
+          instructions: ['Gratiner au four.'],
+        },
+        {
+          title: 'Poêlée de légumes provençale',
+          description: '100 % végétale aux tomates et courgettes.',
+          cuisine: 'Méditerranéenne',
+          prepTimeMinutes: 10,
+          cookTimeMinutes: 15,
+          difficulty: 'Facile',
+          servings: 2,
+          availableIngredients: [
+            { name: 'Tomate', quantity: 2, unit: 'pièce' },
+            { name: 'Courgette', quantity: 1, unit: 'pièce' },
+          ],
+          missingIngredients: [],
+          instructions: ['Saisir à la poêle.'],
+        },
+      ],
+      prioritized,
+      { ...DEFAULT_RECIPE_PREFERENCES, diet: 'Végan' }
+    );
+
+    expect(validatedVegan).toHaveLength(1);
+    expect(validatedVegan[0].title).toBe('Poêlée de légumes provençale');
+
+    const fallbackVegan = generateFallbackRecipes(prioritized, {
+      ...DEFAULT_RECIPE_PREFERENCES,
+      diet: 'Végan',
+    });
+    expect(fallbackVegan.length).toBeGreaterThanOrEqual(3);
+    for (const r of fallbackVegan) {
+      const joined = [
+        r.title,
+        r.description,
+        ...r.availableIngredients.map((i) => i.name),
+        ...r.missingIngredients.map((i) => i.name),
+      ]
+        .join(' ')
+        .toLowerCase();
+      expect(joined).not.toMatch(/saumon|fromage|oeuf|beurre|yaourt|miel/);
+    }
+  });
+
+  it('returns empty fallback list when every available item violates allergies or diet', () => {
+    const products: Product[] = [
+      makeProduct({ id: 'p_saumon', name: 'Filet de saumon', categoryId: 'seafood', expirationDate: '2026-12-15' }),
+    ];
+    const prioritized = prioritizeActiveIngredients(products, { todayDateStr: TODAY });
+    const recipes = generateFallbackRecipes(prioritized, {
+      ...DEFAULT_RECIPE_PREFERENCES,
+      allergies: ['Poisson'],
+    });
+    expect(recipes).toEqual([]);
+  });
+
+  it('ignores NaN, negative, or non-positive quantities during inventory consumption', () => {
+    const products: Product[] = [
+      makeProduct({ id: 'p1', name: 'Carottes', quantity: 3, unit: 'piece' }),
+    ];
+    const { changedProducts } = computeInventoryAfterPreparation(products, [
+      { productId: 'p1', selected: true, consumedQuantity: Number.NaN },
+      { productId: 'p1', selected: true, consumedQuantity: -2 },
+    ]);
+    expect(changedProducts).toHaveLength(0);
   });
 });

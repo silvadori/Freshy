@@ -6,6 +6,7 @@ import {
   Minus,
   Plus,
   RefreshCw,
+  ShieldAlert,
   ShoppingBasket,
   SlidersHorizontal,
   UtensilsCrossed,
@@ -19,6 +20,7 @@ import type {
   RecipePreferences,
 } from '../types/freshy.ts';
 import { getCategoryById } from '../lib/categories.ts';
+import { assessProductSafety } from '../lib/expiration.ts';
 import {
   COMMON_ALLERGIES,
   COMMON_PANTRY_STAPLES,
@@ -96,6 +98,9 @@ export function CookTodayView({
 
   const activeCount = products.filter((p) => p.status === 'active').length;
   const urgentCount = prioritizedIngredients.filter((p) => p.daysRemaining <= 3).length;
+  const unreviewedDdmProducts = products.filter(
+    (p) => p.status === 'active' && assessProductSafety(p).needsManualDdmReview
+  );
 
   const isFavorite = (recipe: Recipe) =>
     favorites.some((f) => f.id === recipe.id || f.title === recipe.title);
@@ -452,7 +457,7 @@ export function CookTodayView({
                 }
                 className="h-4 w-4 accent-[#2E7D5B] rounded"
               />
-              Inclure les produits récemment expirés (à vérifier avant cuisson)
+              Inclure les produits DDM dépassés vérifiés manuellement (DLC et dates inconnues restent exclues)
             </label>
 
             <div className="flex items-center gap-2">
@@ -471,6 +476,38 @@ export function CookTodayView({
                 Appliquer et actualiser
               </button>
             </div>
+          </div>
+        </section>
+      )}
+
+      {/* Unreviewed Expired DDM Callout (Manual Review Required) */}
+      {unreviewedDdmProducts.length > 0 && (
+        <section
+          aria-label="Produits DDM à vérifier manuellement"
+          className="rounded-2xl bg-[#FEF5E7] border border-[#F2A541]/35 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5 text-xs text-[#202923]">
+            <ShieldAlert className="w-4 h-4 text-[#B4690E] shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold text-[#9C5700]">
+                {unreviewedDdmProducts.length} produit{unreviewedDdmProducts.length > 1 ? 's' : ''} DDM dépassé{unreviewedDdmProducts.length > 1 ? 's' : ''} exclu{unreviewedDdmProducts.length > 1 ? 's' : ''} par défaut
+              </p>
+              <p className="text-[#202923]/80 mt-0.5">
+                Inspectez chaque emballage avant toute inclusion dans vos recettes (les produits DLC dépassés ou abîmés ne sont jamais proposés).
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-1.5 shrink-0">
+            {unreviewedDdmProducts.slice(0, 3).map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => onSelectProduct(p)}
+                className="min-h-[36px] px-3 rounded-xl bg-white border border-[#F2A541]/40 text-xs font-semibold text-[#202923] hover:border-[#2E7D5B] transition-colors"
+              >
+                Vérifier {p.name}
+              </button>
+            ))}
           </div>
         </section>
       )}

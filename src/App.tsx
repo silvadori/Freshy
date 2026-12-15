@@ -48,10 +48,12 @@ import {
 import {
   applyRecipePreparationToInventory,
   fetchRecipeSuggestions,
+  InventoryConsumptionError,
   loadFavoriteRecipes,
   loadRecipePreferences,
-  saveRecipePreferences,
-  toggleFavoriteRecipe,
+  loadRecipeProfile,
+  saveRecipePreferencesCloud,
+  toggleFavoriteRecipeCloud,
 } from './lib/recipes-service.ts';
 import { buildSampleBayaBasket } from './lib/sample-basket.ts';
 import { AddProductModal } from './components/AddProductModal.tsx';
@@ -163,6 +165,14 @@ function FreshyAppShell() {
     if (!authReady) return;
     setRecipePrefs(loadRecipePreferences(activeUid));
     setFavoriteRecipes(loadFavoriteRecipes(activeUid));
+    void loadRecipeProfile(activeUid)
+      .then((profile) => {
+        setRecipePrefs(profile.preferences);
+        setFavoriteRecipes(profile.favorites);
+      })
+      .catch((err) => {
+        console.warn('Cloud recipe profile fallback to local cache:', err);
+      });
     void refreshData(activeUid);
   }, [authReady, activeUid, refreshData]);
 
@@ -279,6 +289,27 @@ function FreshyAppShell() {
     }
   };
 
+  const handleReviewExpiredDdm = async (product: Product, usable: boolean) => {
+    const updated = await updateProductDetails(activeUid, product, {
+      ddmReviewedUsable: usable,
+      ddmReviewedAt: usable ? new Date().toISOString() : undefined,
+    });
+    const nextProducts = products.map((p) => (p.id === updated.id ? updated : p));
+    setProducts(nextProducts);
+    setSelectedProduct((prev) => (prev?.id === updated.id ? updated : prev));
+    void syncScheduleWithServer(activeUid, nextProducts, preferences);
+    if (activeView === 'cook') {
+      void loadCookSuggestions(nextProducts, recipePrefs);
+    } else {
+      setRecipes([]);
+    }
+    showToast(
+      usable
+        ? `Vérification DDM enregistrée pour ${product.name}.`
+        : `Validation DDM retirée pour ${product.name}.`
+    );
+  };
+
   const handleLoadSampleBasket = async () => {
     const samples = buildSampleBayaBasket();
     const createdList: Product[] = [];
@@ -369,46 +400,72 @@ function FreshyAppShell() {
 
   const handleUpdateRecipePreferences = (next: RecipePreferences, regenerate = true) => {
     setRecipePrefs(next);
-    saveRecipePreferences(activeUid, next);
+    void saveRecipePreferencesCloud(activeUid, next, favoriteRecipes).catch((err) => {
+      console.warn('Failed to sync recipe preferences to cloud:', err);
+    });
     if (regenerate) {
       void loadCookSuggestions(products, next);
     }
   };
 
   const handleToggleFavoriteRecipe = (recipe: Recipe) => {
-    const res = toggleFavoriteRecipe(activeUid, recipe);
-    setFavoriteRecipes(res.favorites);
-    showToast(res.isFavorite ? 'Recette ajoutée aux favoris.' : 'Recette retirée des favoris.');
+    const exists = favoriteRecipes.some(
+      (r) => r.id === recipe.id || r.title === recipe.title
+    );
+    const optimisticNext = exists
+      ? favoriteRecipes.filter((r) => r.id !== recipe.id && r.title !== recipe.title)
+      : [recipe, ...favoriteRecipes].slice(0, 30);
+    setFavoriteRecipes(optimisticNext);
+
+    void toggleFavoriteRecipeCloud(activeUid, recipe, recipePrefs, favoriteRecipes)
+      .then((res) => {
+        setFavoriteRecipes(res.favorites);
+        showToast(res.isFavorite ? 'Recette ajoutée aux favoris.' : 'Recette retirée des favoris.');
+      })
+      .catch((err) => {
+        console.warn('Failed to sync favorite recipe to cloud:', err);
+        showToast(!exists ? 'Recette ajoutée aux favoris.' : 'Recette retirée des favoris.');
+      });
   };
 
   const handleConfirmRecipePrepared = async (
     recipe: Recipe,
-    selections: IngredientConsumptionSelection[]
+    selections: IngredientConsumptionSelection[],
+    submissionKey: string
   ) => {
-    const { nextProducts, consumedCount, updatedCount } =
-      await applyRecipePreparationToInventory(activeUid, products, selections);
+    try {
+      const { nextProducts, consumedCount, updatedCount } =
+        await applyRecipePreparationToInventory(activeUid, products, selections, {
+          submissionKey,
+        });
 
-    setProducts(nextProducts);
-    const nextNotifs = await generateAndPersistDueNotifications(
-      activeUid,
-      nextProducts,
-      notifications,
-      preferences
-    );
-    setNotifications(nextNotifs);
-    void syncScheduleWithServer(activeUid, nextProducts, preferences);
+      setProducts(nextProducts);
+      const nextNotifs = await generateAndPersistDueNotifications(
+        activeUid,
+        nextProducts,
+        notifications,
+        preferences
+      );
+      setNotifications(nextNotifs);
+      void syncScheduleWithServer(activeUid, nextProducts, preferences);
 
-    const totalTouched = consumedCount + updatedCount;
-    showToast(
-      totalTouched > 0
-        ? `Stock mis à jour (${totalTouched} ingrédient${totalTouched > 1 ? 's' : ''}) après "${recipe.title}".`
-        : `"${recipe.title}" notée comme préparée.`
-    );
+      const totalTouched = consumedCount + updatedCount;
+      showToast(
+        totalTouched > 0
+          ? `Stock mis à jour (${totalTouched} ingrédient${totalTouched > 1 ? 's' : ''}) après "${recipe.title}".`
+          : `"${recipe.title}" notée comme préparée.`
+      );
 
-    if (activeView === 'cook') {
-      void loadCookSuggestions(nextProducts, recipePrefs);
-    } else {
-      setRecipes([]);
+      if (activeView === 'cook') {
+        void loadCookSuggestions(nextProducts, recipePrefs);
+      } else {
+        setRecipes([]);
+      }
+    } catch (err) {
+      if (err instanceof InventoryConsumptionError && err.reconciledProducts) {
+        setProducts(err.reconciledProducts);
+      }
+      throw err;
     }
   };
 
@@ -754,6 +811,7 @@ function FreshyAppShell() {
         onMarkConsumed={(p) => handleStatusChange(p, 'consumed')}
         onMarkDiscarded={(p) => handleStatusChange(p, 'discarded')}
         onReactivate={(p) => handleStatusChange(p, 'active')}
+        onReviewExpiredDdm={handleReviewExpiredDdm}
         onDelete={handleDeleteProduct}
       />
 

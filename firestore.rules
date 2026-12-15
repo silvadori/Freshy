@@ -90,6 +90,14 @@ service cloud.firestore {
         'quantity',
         'unit',
         'storageLocation',
+        'expirationType',
+        'postExpirationPolicy',
+        'storageCondition',
+        'packageStatus',
+        'packagingDamaged',
+        'coldChainBroken',
+        'ddmReviewedUsable',
+        'ddmReviewedAt',
         'notes',
         'status',
         'createdAt',
@@ -110,6 +118,14 @@ service cloud.firestore {
       data.quantity <= 100000 &&
       isValidUnit(data.unit) &&
       isValidStorage(data.storageLocation) &&
+      (!('expirationType' in data) || data.expirationType in ['use_by', 'best_before', 'unknown']) &&
+      (!('postExpirationPolicy' in data) || data.postExpirationPolicy in ['never', 'check_before_consumption', 'not_applicable']) &&
+      (!('storageCondition' in data) || data.storageCondition in ['refrigerator', 'freezer', 'room_temperature', 'unknown']) &&
+      (!('packageStatus' in data) || data.packageStatus in ['unopened', 'opened', 'unknown']) &&
+      (!('packagingDamaged' in data) || data.packagingDamaged is bool) &&
+      (!('coldChainBroken' in data) || data.coldChainBroken is bool) &&
+      (!('ddmReviewedUsable' in data) || data.ddmReviewedUsable is bool) &&
+      (!('ddmReviewedAt' in data) || (data.ddmReviewedAt is string && data.ddmReviewedAt.size() <= 64)) &&
       (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
       isValidProductStatus(data.status) &&
       data.createdAt is timestamp &&
@@ -146,7 +162,7 @@ service cloud.firestore {
       data.productName is string &&
       data.productName.size() >= 1 &&
       data.productName.size() <= 120 &&
-      data.notificationType in ['J-3', 'J-1', 'J-0', 'expired'] &&
+      data.notificationType in ['J-3', 'J-1', 'J-0', 'expired', 'expired_dlc', 'expired_ddm'] &&
       data.title is string &&
       data.title.size() >= 1 &&
       data.title.size() <= 160 &&
@@ -208,6 +224,57 @@ service cloud.firestore {
       data.createdAt is timestamp;
     }
 
+    function isValidUserRecipeProfile(data) {
+      return data.keys().hasAll([
+        'userId',
+        'cuisine',
+        'diet',
+        'allergies',
+        'pantryStaples',
+        'maxPrepMinutes',
+        'difficulty',
+        'servings',
+        'includeExpired',
+        'favorites',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'userId',
+        'cuisine',
+        'diet',
+        'allergies',
+        'pantryStaples',
+        'maxPrepMinutes',
+        'difficulty',
+        'servings',
+        'includeExpired',
+        'favorites',
+        'updatedAt'
+      ]) &&
+      data.userId is string &&
+      data.userId == request.auth.uid &&
+      isValidId(data.userId) &&
+      data.cuisine in ['all', 'Marocaine', 'Méditerranéenne', 'Internationale'] &&
+      data.diet is string &&
+      data.diet.size() <= 60 &&
+      data.allergies is list &&
+      data.allergies.size() <= 15 &&
+      (data.allergies.size() == 0 || (data.allergies[0] is string && data.allergies[0].size() <= 40)) &&
+      data.pantryStaples is list &&
+      data.pantryStaples.size() <= 20 &&
+      (data.pantryStaples.size() == 0 || (data.pantryStaples[0] is string && data.pantryStaples[0].size() <= 40)) &&
+      (data.maxPrepMinutes == null || (data.maxPrepMinutes is int && data.maxPrepMinutes > 0 && data.maxPrepMinutes <= 180)) &&
+      data.difficulty in ['all', 'Facile', 'Moyen', 'Difficile'] &&
+      data.servings is int &&
+      data.servings >= 1 &&
+      data.servings <= 12 &&
+      data.includeExpired is bool &&
+      data.favorites is list &&
+      data.favorites.size() <= 30 &&
+      (data.favorites.size() == 0 || (data.favorites[0] is map && data.favorites[0].id is string && data.favorites[0].id.size() <= 64 && data.favorites[0].title is string && data.favorites[0].title.size() <= 120)) &&
+      data.updatedAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // Products Collection
     // -------------------------------------------------------------------------
@@ -248,6 +315,14 @@ service cloud.firestore {
               'quantity',
               'unit',
               'storageLocation',
+              'expirationType',
+              'postExpirationPolicy',
+              'storageCondition',
+              'packageStatus',
+              'packagingDamaged',
+              'coldChainBroken',
+              'ddmReviewedUsable',
+              'ddmReviewedAt',
               'notes',
               'updatedAt'
             ]))
@@ -329,6 +404,40 @@ service cloud.firestore {
       allow update: if false;
 
       allow delete: if isVerifiedUser() && isValidId(subscriptionId) && existing().userId == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // User Recipe Profiles Collection (Preferences & Favorites Cross-Device Sync)
+    // -------------------------------------------------------------------------
+    match /userRecipeProfiles/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && userId == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        userId == request.auth.uid &&
+        isValidUserRecipeProfile(incoming()) &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        userId == request.auth.uid &&
+        isValidUserRecipeProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'cuisine',
+          'diet',
+          'allergies',
+          'pantryStaples',
+          'maxPrepMinutes',
+          'difficulty',
+          'servings',
+          'includeExpired',
+          'favorites',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser() && isValidId(userId) && userId == request.auth.uid;
     }
   }
 }

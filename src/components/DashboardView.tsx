@@ -31,7 +31,7 @@ function getGreeting(): string {
 
 function formatNextExpiryShort(expirationDate: string): string {
   const days = calculateDaysRemaining(expirationDate);
-  if (days < 0) return `expiré (-${Math.abs(days)}j)`;
+  if (days < 0) return `date dépassée (-${Math.abs(days)}j)`;
   if (days === 0) return "aujourd'hui";
   if (days === 1) return 'demain';
   return `dans ${days} jours`;
@@ -104,18 +104,35 @@ export function DashboardView({
       accent: '#F2A541',
       items: groups.within3Days,
     },
+  ];
+
+  const postExpirationGroups = [
     {
-      id: 'expired',
-      title: 'Produits expirés',
-      subtitle: 'À vérifier ou retirer du stock',
+      id: 'expired_dlc',
+      title: 'DLC dépassée — Ne pas consommer',
+      subtitle: 'Produits périssables à ne pas consommer après la date limite',
       accent: '#9B2C2C',
-      items: groups.expired,
+      items: groups.expiredDlc,
+    },
+    {
+      id: 'expired_ddm',
+      title: 'DDM dépassée — Vérification nécessaire',
+      subtitle: 'La DDM concerne la durabilité minimale ; vérifiez avant toute utilisation',
+      accent: '#B4690E',
+      items: groups.expiredDdm,
+    },
+    {
+      id: 'expired_unknown',
+      title: 'Date dépassée',
+      subtitle: 'Type de date non précisé — ne pas supposer sûr après la date',
+      accent: '#9B2C2C',
+      items: groups.expiredUnknown,
     },
   ];
 
   return (
     <div className="space-y-6">
-      {/* Greeting Header (matching screenshot 2 layout) */}
+      {/* Greeting Header */}
       <section className="flex items-start justify-between gap-4">
         <div>
           <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#202923] tracking-tight">
@@ -181,7 +198,7 @@ export function DashboardView({
         </button>
       )}
 
-      {/* 3 Main KPI Cards (matching screenshot 2) */}
+      {/* 3 Main KPI Cards */}
       <section aria-label="Indicateurs clés">
         <div className="grid grid-cols-3 gap-2.5 sm:gap-4">
           <button
@@ -206,7 +223,7 @@ export function DashboardView({
               {urgentNowCount}
             </div>
             <div className="mt-1 text-[11px] sm:text-xs font-semibold tracking-wide text-[#7A847D] truncate">
-              Urgent / Exp.
+              Urgent / Dépassé
             </div>
           </button>
 
@@ -263,7 +280,7 @@ export function DashboardView({
         </button>
       </section>
 
-      {/* Storage Location Summary Cards (matching screenshot 1) */}
+      {/* Storage Location Summary Cards */}
       <section aria-label="Emplacements de stockage" className="space-y-3">
         <div className="flex items-baseline justify-between">
           <h3 className="font-display text-base font-semibold text-[#202923]">
@@ -358,7 +375,7 @@ export function DashboardView({
         </section>
       ) : (
         <>
-          {/* 4 Distinct Expiration Urgency Sections */}
+          {/* Upcoming Expiration Urgency Sections */}
           {urgencySections.map((sec) => (
             <section key={sec.id} className="space-y-3.5">
               <div className="flex items-baseline justify-between gap-4 border-b border-[#202923]/8 pb-2">
@@ -395,6 +412,74 @@ export function DashboardView({
               )}
             </section>
           ))}
+
+          {/* Dedicated Post-Expiration Management Section */}
+          <section aria-label="Suivi des dates dépassées" className="space-y-4">
+            <div className="flex items-baseline justify-between gap-4 border-b border-[#202923]/8 pb-2">
+              <div className="flex items-baseline gap-2.5 min-w-0">
+                <h3 className="font-display text-lg font-semibold text-[#202923] truncate">
+                  Dates dépassées (DLC / DDM)
+                </h3>
+                <span className="text-xs text-[#7A847D] hidden sm:inline">
+                  Gestion prudente après la date indiquée
+                </span>
+              </div>
+              <span
+                className="font-mono text-xs font-semibold tabular-nums shrink-0"
+                style={{ color: groups.expired.length > 0 ? '#9B2C2C' : '#7A847D' }}
+              >
+                {groups.expired.length} produit{groups.expired.length > 1 ? 's' : ''}
+              </span>
+            </div>
+
+            {groups.expired.length === 0 ? (
+              <div className="rounded-2xl bg-white/70 border border-[#202923]/6 px-4 py-3.5 text-xs text-[#7A847D] flex flex-wrap items-center gap-x-4 gap-y-1">
+                <span>DLC dépassée — Ne pas consommer : 0</span>
+                <span aria-hidden="true">·</span>
+                <span>DDM dépassée — Vérification nécessaire : 0</span>
+                <span aria-hidden="true">·</span>
+                <span>Date dépassée : 0</span>
+              </div>
+            ) : (
+              <div className="space-y-5">
+                {postExpirationGroups
+                  .filter((sub) => sub.items.length > 0)
+                  .map((sub) => (
+                    <div key={sub.id} className="space-y-3">
+                      <div className="flex items-baseline justify-between gap-3">
+                        <div className="min-w-0">
+                          <h4
+                            className="font-display text-sm font-bold"
+                            style={{ color: sub.accent }}
+                          >
+                            {sub.title}
+                          </h4>
+                          <p className="text-xs text-[#7A847D] mt-0.5">{sub.subtitle}</p>
+                        </div>
+                        <span
+                          className="font-mono text-xs font-semibold tabular-nums shrink-0"
+                          style={{ color: sub.accent }}
+                        >
+                          {sub.items.length}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                        {sub.items.map((product) => (
+                          <ProductCard
+                            key={product.id}
+                            product={product}
+                            variant="grid"
+                            onSelect={onSelectProduct}
+                            onMarkConsumed={onMarkConsumed}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            )}
+          </section>
 
           {/* Recently Added Section */}
           <section className="space-y-3.5">

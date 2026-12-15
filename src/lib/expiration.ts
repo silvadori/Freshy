@@ -1,4 +1,271 @@
-import type { ExpirationStatus, Product } from '../types/freshy.ts';
+import type {
+  ExpirationStatus,
+  ExpirationType,
+  PackageStatus,
+  PostExpirationPolicy,
+  Product,
+  StorageCondition,
+  StorageLocation,
+} from '../types/freshy.ts';
+
+export const EXPIRATION_TYPE_LABELS: Record<ExpirationType, string> = {
+  use_by: 'DLC (Date limite de consommation)',
+  best_before: 'DDM (Date de durabilité minimale)',
+  unknown: 'Je ne sais pas',
+};
+
+export const EXPIRATION_TYPE_SHORT_LABELS: Record<ExpirationType, string> = {
+  use_by: 'DLC',
+  best_before: 'DDM',
+  unknown: 'Type non précisé',
+};
+
+export const POST_EXPIRATION_POLICY_LABELS: Record<PostExpirationPolicy, string> = {
+  never: 'Ne jamais consommer après la date',
+  check_before_consumption: 'Vérification nécessaire après la date',
+  not_applicable: 'Aucune recommandation après la date',
+};
+
+export const STORAGE_CONDITION_LABELS: Record<StorageCondition, string> = {
+  refrigerator: 'Réfrigérateur',
+  freezer: 'Congélateur',
+  room_temperature: 'Température ambiante',
+  unknown: 'Conservation non précisée',
+};
+
+export const PACKAGE_STATUS_LABELS: Record<PackageStatus, string> = {
+  unopened: 'Non ouvert',
+  opened: 'Ouvert',
+  unknown: 'État non précisé',
+};
+
+export const DLC_VS_DDM_EXPLANATION = {
+  dlcTitle: 'DLC — Date limite de consommation (« À consommer jusqu’au »)',
+  dlcBody:
+    'Concerne les denrées périssables (viandes, poissons, plats préparés, certains produits frais). Après la date indiquée, le produit peut présenter un risque sanitaire et ne doit pas être consommé.',
+  ddmTitle: 'DDM — Date de durabilité minimale (« À consommer de préférence avant le »)',
+  ddmBody:
+    'Concerne principalement la qualité optimale (goût, texture). Le dépassement de la DDM ne garantit pas automatiquement la sécurité : vérifiez toujours l’intégrité de l’emballage et la conservation. Ne vous fiez jamais uniquement à l’odeur ou à l’aspect et ne goûtez jamais pour vérifier.',
+};
+
+export function resolveExpirationType(
+  product: Pick<Product, 'expirationType'>
+): ExpirationType {
+  if (
+    product.expirationType === 'use_by' ||
+    product.expirationType === 'best_before' ||
+    product.expirationType === 'unknown'
+  ) {
+    return product.expirationType;
+  }
+  return 'unknown';
+}
+
+export function resolvePostExpirationPolicy(
+  expirationType: ExpirationType,
+  explicitPolicy?: PostExpirationPolicy
+): PostExpirationPolicy {
+  if (expirationType === 'use_by') {
+    return 'never';
+  }
+  if (expirationType === 'best_before') {
+    return explicitPolicy === 'never' ? 'never' : 'check_before_consumption';
+  }
+  return explicitPolicy === 'never' ? 'never' : 'not_applicable';
+}
+
+export function inferStorageConditionFromLocation(
+  location?: StorageLocation
+): StorageCondition {
+  if (location === 'refrigerator') return 'refrigerator';
+  if (location === 'freezer') return 'freezer';
+  if (location === 'pantry') return 'room_temperature';
+  return 'unknown';
+}
+
+export function resolveStorageCondition(
+  product: Pick<Product, 'storageCondition' | 'storageLocation'>
+): StorageCondition {
+  if (
+    product.storageCondition === 'refrigerator' ||
+    product.storageCondition === 'freezer' ||
+    product.storageCondition === 'room_temperature' ||
+    product.storageCondition === 'unknown'
+  ) {
+    return product.storageCondition;
+  }
+  return inferStorageConditionFromLocation(product.storageLocation);
+}
+
+export function resolvePackageStatus(
+  product: Pick<Product, 'packageStatus'>
+): PackageStatus {
+  if (
+    product.packageStatus === 'unopened' ||
+    product.packageStatus === 'opened' ||
+    product.packageStatus === 'unknown'
+  ) {
+    return product.packageStatus;
+  }
+  return 'unknown';
+}
+
+export type PostExpiryCategoryLabel =
+  | 'DLC dépassée — Ne pas consommer'
+  | 'DDM dépassée — Vérification nécessaire'
+  | 'Date dépassée';
+
+export interface ProductSafetyAssessment {
+  expirationType: ExpirationType;
+  postExpirationPolicy: PostExpirationPolicy;
+  storageCondition: StorageCondition;
+  packageStatus: PackageStatus;
+  packagingDamaged: boolean;
+  coldChainBroken: boolean;
+  hasIntegrityWarning: boolean;
+  daysRemaining: number;
+  isExpired: boolean;
+  postExpiryCategoryLabel: PostExpiryCategoryLabel | null;
+  warningSeverity: 'danger' | 'warning' | 'info' | 'none';
+  warningMessage: string | null;
+  needsManualDdmReview: boolean;
+  ddmReviewedUsable: boolean;
+  canUseInRecipes: boolean;
+  mustDiscardRecommended: boolean;
+}
+
+export function assessProductSafety(
+  product: Pick<
+    Product,
+    | 'expirationDate'
+    | 'status'
+    | 'quantity'
+    | 'storageLocation'
+    | 'expirationType'
+    | 'postExpirationPolicy'
+    | 'storageCondition'
+    | 'packageStatus'
+    | 'packagingDamaged'
+    | 'coldChainBroken'
+    | 'ddmReviewedUsable'
+  >,
+  todayDateStr: string = getTodayDateString()
+): ProductSafetyAssessment {
+  const expirationType = resolveExpirationType(product);
+  const postExpirationPolicy = resolvePostExpirationPolicy(
+    expirationType,
+    product.postExpirationPolicy
+  );
+  const storageCondition = resolveStorageCondition(product);
+  const packageStatus = resolvePackageStatus(product);
+  const packagingDamaged = product.packagingDamaged === true;
+  const coldChainBroken = product.coldChainBroken === true;
+  const hasIntegrityWarning = packagingDamaged || coldChainBroken;
+
+  let daysRemaining = 0;
+  try {
+    daysRemaining = calculateDaysRemaining(product.expirationDate, todayDateStr);
+  } catch {
+    daysRemaining = -1;
+  }
+  const isExpired = daysRemaining < 0;
+
+  let postExpiryCategoryLabel: PostExpiryCategoryLabel | null = null;
+  if (isExpired) {
+    if (expirationType === 'use_by') {
+      postExpiryCategoryLabel = 'DLC dépassée — Ne pas consommer';
+    } else if (expirationType === 'best_before') {
+      postExpiryCategoryLabel = 'DDM dépassée — Vérification nécessaire';
+    } else {
+      postExpiryCategoryLabel = 'Date dépassée';
+    }
+  }
+
+  const ddmReviewedUsable =
+    expirationType === 'best_before' &&
+    postExpirationPolicy === 'check_before_consumption' &&
+    !hasIntegrityWarning &&
+    product.ddmReviewedUsable === true;
+
+  const needsManualDdmReview =
+    isExpired &&
+    expirationType === 'best_before' &&
+    postExpirationPolicy === 'check_before_consumption' &&
+    !hasIntegrityWarning &&
+    !ddmReviewedUsable;
+
+  let warningSeverity: ProductSafetyAssessment['warningSeverity'] = 'none';
+  let warningMessage: string | null = null;
+  let mustDiscardRecommended = false;
+
+  if (hasIntegrityWarning) {
+    warningSeverity = 'danger';
+    mustDiscardRecommended = true;
+    warningMessage =
+      'Alerte sécurité : emballage abîmé, gonflé ou qui fuit, ou rupture de la chaîne du froid signalée. En cas de doute, jetez ce produit.';
+  } else if (isExpired && expirationType === 'use_by') {
+    warningSeverity = 'danger';
+    mustDiscardRecommended = true;
+    warningMessage =
+      'DLC dépassée : ne consommez pas ce produit après la date limite indiquée.';
+  } else if (isExpired && expirationType === 'unknown') {
+    warningSeverity = 'danger';
+    mustDiscardRecommended = true;
+    warningMessage =
+      'Date dépassée sans type précisé : ne supposez jamais que le produit est encore sûr après sa date.';
+  } else if (isExpired && expirationType === 'best_before') {
+    if (postExpirationPolicy === 'never') {
+      warningSeverity = 'danger';
+      mustDiscardRecommended = true;
+      warningMessage =
+        'Règle stricte définie : ne pas consommer ce produit après la date indiquée.';
+    } else if (ddmReviewedUsable) {
+      warningSeverity = 'info';
+      warningMessage =
+        packageStatus === 'opened'
+          ? "Vérification manuelle enregistrée (produit ouvert) : l'ouverture ne prolonge pas la durée de consommation et la DDM ne garantit pas la sécurité."
+          : 'Vérification manuelle enregistrée : la DDM concerne la durabilité minimale et ne constitue pas une garantie automatique de sécurité.';
+    } else {
+      warningSeverity = 'warning';
+      warningMessage =
+        packageStatus === 'opened'
+          ? "DDM dépassée (produit ouvert) : l'ouverture n'allonge jamais la durée sûre. La DDM indique une durabilité minimale ; vérifiez l'emballage et la conservation, sans vous fier uniquement à l'odeur ou à l'aspect et sans goûter."
+          : "DDM dépassée : cette date concerne la durabilité minimale, pas une garantie de sécurité. Vérifiez l'emballage et la conservation ; l'odeur ou l'aspect seuls ne suffisent pas et ne goûtez pas pour tester.";
+    }
+  } else if (packageStatus === 'opened') {
+    warningSeverity = 'info';
+    warningMessage =
+      "Produit ouvert : l'ouverture d'un emballage ne prolonge jamais sa durée de consommation sûre.";
+  }
+
+  const canUseInRecipes =
+    product.status === 'active' &&
+    product.quantity > 0 &&
+    !hasIntegrityWarning &&
+    (!isExpired ||
+      (expirationType === 'best_before' &&
+        postExpirationPolicy === 'check_before_consumption' &&
+        ddmReviewedUsable));
+
+  return {
+    expirationType,
+    postExpirationPolicy,
+    storageCondition,
+    packageStatus,
+    packagingDamaged,
+    coldChainBroken,
+    hasIntegrityWarning,
+    daysRemaining,
+    isExpired,
+    postExpiryCategoryLabel,
+    warningSeverity,
+    warningMessage,
+    needsManualDdmReview,
+    ddmReviewedUsable,
+    canUseInRecipes,
+    mustDiscardRecommended,
+  };
+}
 
 /**
  * Returns local calendar date as YYYY-MM-DD without UTC timezone drift.
@@ -73,8 +340,8 @@ export function getExpirationBadgeInfo(
     return {
       status,
       daysRemaining,
-      label: overdue === 1 ? 'Expiré depuis 1 jour' : `Expiré depuis ${overdue} jours`,
-      shortLabel: `Expiré (-${overdue}j)`,
+      label: overdue === 1 ? 'Date dépassée depuis 1 jour' : `Date dépassée depuis ${overdue} jours`,
+      shortLabel: `Dépassée (-${overdue}j)`,
       textColor: '#9B2C2C',
       bgColor: '#FEE2E2',
       borderColor: '#FCA5A5',
@@ -139,6 +406,9 @@ export interface DashboardGroups {
   tomorrow: Product[];
   within3Days: Product[];
   expired: Product[];
+  expiredDlc: Product[];
+  expiredDdm: Product[];
+  expiredUnknown: Product[];
   fresh: Product[];
   recentlyAdded: Product[];
 }
@@ -157,12 +427,19 @@ export function groupProductsForDashboard(
   const tomorrow: Product[] = [];
   const within3Days: Product[] = [];
   const expired: Product[] = [];
+  const expiredDlc: Product[] = [];
+  const expiredDdm: Product[] = [];
+  const expiredUnknown: Product[] = [];
   const fresh: Product[] = [];
 
   for (const product of sortedByExpiry) {
     const days = calculateDaysRemaining(product.expirationDate, todayDateStr);
     if (days < 0) {
       expired.push(product);
+      const expType = resolveExpirationType(product);
+      if (expType === 'use_by') expiredDlc.push(product);
+      else if (expType === 'best_before') expiredDdm.push(product);
+      else expiredUnknown.push(product);
     } else if (days === 0) {
       today.push(product);
     } else if (days === 1) {
@@ -184,6 +461,9 @@ export function groupProductsForDashboard(
     tomorrow,
     within3Days,
     expired,
+    expiredDlc,
+    expiredDdm,
+    expiredUnknown,
     fresh,
     recentlyAdded,
   };

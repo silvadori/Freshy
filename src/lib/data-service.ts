@@ -70,6 +70,30 @@ function sanitizeProductFirestorePayload(
   if (product.imageUrl) {
     base.imageUrl = product.imageUrl.slice(0, 300000);
   }
+  if (product.expirationType) {
+    base.expirationType = product.expirationType;
+  }
+  if (product.postExpirationPolicy) {
+    base.postExpirationPolicy = product.postExpirationPolicy;
+  }
+  if (product.storageCondition) {
+    base.storageCondition = product.storageCondition;
+  }
+  if (product.packageStatus) {
+    base.packageStatus = product.packageStatus;
+  }
+  if (typeof product.packagingDamaged === 'boolean') {
+    base.packagingDamaged = product.packagingDamaged;
+  }
+  if (typeof product.coldChainBroken === 'boolean') {
+    base.coldChainBroken = product.coldChainBroken;
+  }
+  if (typeof product.ddmReviewedUsable === 'boolean') {
+    base.ddmReviewedUsable = product.ddmReviewedUsable;
+  }
+  if (product.ddmReviewedAt) {
+    base.ddmReviewedAt = product.ddmReviewedAt.slice(0, 64);
+  }
   if (product.notes && product.notes.trim().length > 0) {
     base.notes = product.notes.trim().slice(0, 500);
   }
@@ -97,6 +121,7 @@ export async function syncScheduleWithServer(
             name: p.name,
             expirationDate: p.expirationDate,
             status: p.status,
+            expirationType: p.expirationType,
           })),
         preferences: {
           notificationTime: prefs.notificationTime,
@@ -171,6 +196,17 @@ export async function loadProducts(userId: string): Promise<Product[]> {
         quantity: Number(data.quantity),
         unit: data.unit,
         storageLocation: data.storageLocation,
+        expirationType: data.expirationType,
+        postExpirationPolicy: data.postExpirationPolicy,
+        storageCondition: data.storageCondition,
+        packageStatus: data.packageStatus,
+        packagingDamaged:
+          typeof data.packagingDamaged === 'boolean' ? data.packagingDamaged : undefined,
+        coldChainBroken:
+          typeof data.coldChainBroken === 'boolean' ? data.coldChainBroken : undefined,
+        ddmReviewedUsable:
+          typeof data.ddmReviewedUsable === 'boolean' ? data.ddmReviewedUsable : undefined,
+        ddmReviewedAt: data.ddmReviewedAt ? String(data.ddmReviewedAt) : undefined,
         notes: data.notes ? String(data.notes) : undefined,
         status: data.status,
         createdAt: timestampToIso(data.createdAt, nowIso),
@@ -204,6 +240,14 @@ export async function createProduct(
     quantity: Number(input.quantity) > 0 ? Number(input.quantity) : 1,
     unit: input.unit,
     storageLocation: input.storageLocation,
+    expirationType: input.expirationType,
+    postExpirationPolicy: input.postExpirationPolicy,
+    storageCondition: input.storageCondition,
+    packageStatus: input.packageStatus,
+    packagingDamaged: input.packagingDamaged,
+    coldChainBroken: input.coldChainBroken,
+    ddmReviewedUsable: input.ddmReviewedUsable,
+    ddmReviewedAt: input.ddmReviewedAt,
     notes: input.notes?.trim() || undefined,
     status: input.status ?? 'active',
     createdAt: nowIso,
@@ -274,6 +318,30 @@ export async function updateProductDetails(
   if (updated.imageUrl !== undefined) {
     patch.imageUrl = updated.imageUrl.slice(0, 300000);
   }
+  if (updated.expirationType !== undefined) {
+    patch.expirationType = updated.expirationType;
+  }
+  if (updated.postExpirationPolicy !== undefined) {
+    patch.postExpirationPolicy = updated.postExpirationPolicy;
+  }
+  if (updated.storageCondition !== undefined) {
+    patch.storageCondition = updated.storageCondition;
+  }
+  if (updated.packageStatus !== undefined) {
+    patch.packageStatus = updated.packageStatus;
+  }
+  if (updated.packagingDamaged !== undefined) {
+    patch.packagingDamaged = updated.packagingDamaged;
+  }
+  if (updated.coldChainBroken !== undefined) {
+    patch.coldChainBroken = updated.coldChainBroken;
+  }
+  if (updated.ddmReviewedUsable !== undefined) {
+    patch.ddmReviewedUsable = updated.ddmReviewedUsable;
+  }
+  if (updated.ddmReviewedAt !== undefined) {
+    patch.ddmReviewedAt = updated.ddmReviewedAt.slice(0, 64);
+  }
   if (updated.notes !== undefined) {
     patch.notes = updated.notes.slice(0, 500);
   }
@@ -292,6 +360,14 @@ export async function updateProductDetails(
         quantity: updated.quantity,
         unit: updated.unit,
         storageLocation: updated.storageLocation,
+        expirationType: updated.expirationType,
+        postExpirationPolicy: updated.postExpirationPolicy,
+        storageCondition: updated.storageCondition,
+        packageStatus: updated.packageStatus,
+        packagingDamaged: updated.packagingDamaged,
+        coldChainBroken: updated.coldChainBroken,
+        ddmReviewedUsable: updated.ddmReviewedUsable,
+        ddmReviewedAt: updated.ddmReviewedAt,
         notes: updated.notes,
       },
       timestamp: Date.now(),
@@ -548,6 +624,14 @@ export async function migrateGuestProductsToUser(uid: string): Promise<number> {
       quantity: gp.quantity,
       unit: gp.unit,
       storageLocation: gp.storageLocation,
+      expirationType: gp.expirationType,
+      postExpirationPolicy: gp.postExpirationPolicy,
+      storageCondition: gp.storageCondition,
+      packageStatus: gp.packageStatus,
+      packagingDamaged: gp.packagingDamaged,
+      coldChainBroken: gp.coldChainBroken,
+      ddmReviewedUsable: gp.ddmReviewedUsable,
+      ddmReviewedAt: gp.ddmReviewedAt,
       notes: gp.notes,
       status: gp.status,
     });

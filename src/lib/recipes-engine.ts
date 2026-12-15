@@ -8,7 +8,11 @@ import type {
   RecipeIngredient,
   RecipePreferences,
 } from '../types/freshy.ts';
-import { calculateDaysRemaining, getTodayDateString } from './expiration.ts';
+import {
+  assessProductSafety,
+  calculateDaysRemaining,
+  getTodayDateString,
+} from './expiration.ts';
 
 export const DEFAULT_RECIPE_PREFERENCES: RecipePreferences = {
   cuisine: 'all',
@@ -66,8 +70,12 @@ export function normalizeFoodText(value: string): string {
     .trim();
 }
 
+const INVARIANT_FOOD_WORDS = new Set([
+  'noix', 'jus', 'mais', 'couscous', 'radis', 'ananas', 'brebis', 'riz', 'merguez', 'houmous',
+]);
+
 function singularizeFrenchWord(word: string): string {
-  if (word.length <= 3) return word;
+  if (word.length <= 3 || INVARIANT_FOOD_WORDS.has(word)) return word;
   if (word.endsWith('aux') && word.length > 4) return `${word.slice(0, -3)}al`;
   if (word.endsWith('s') || word.endsWith('x')) return word.slice(0, -1);
   return word;
@@ -78,11 +86,25 @@ const STOP_WORDS = new Set([
   'frais', 'fraiche', 'bio', 'nature', 'fermier', 'fermiers', 'artisanal',
   'artisanale', 'entier', 'entiere', 'demi', 'petit', 'petite', 'grand', 'grande',
   'filet', 'tranche', 'tranches', 'barquette', 'bouteille', 'paquet', 'pot',
+  'rape', 'rapee', 'grappe', 'vert', 'verte', 'rouge', 'jaune', 'blanc', 'blanche',
 ]);
 
-function extractSignificantTokens(value: string): string[] {
+// Culinary derivative/liquid prefixes that change what an ingredient is
+// (e.g., "huile d'olive" must never match whole "olives", nor "jus de citron" match "citron" if absent)
+const DERIVATIVE_FORM_WORDS = new Set([
+  'huile', 'vinaigre', 'jus', 'farine', 'poudre', 'confiture', 'sirop', 'sauce', 'extrait', 'arome',
+]);
+
+function extractRawNormalizedWords(value: string): string[] {
   return normalizeFoodText(value)
+    .replace(/'/g, ' ')
     .split(' ')
+    .map((w) => w.trim())
+    .filter(Boolean);
+}
+
+function extractSignificantTokens(value: string): string[] {
+  return extractRawNormalizedWords(value)
     .map(singularizeFrenchWord)
     .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
 }
@@ -92,18 +114,22 @@ export function matchesIngredientName(candidateName: string, targetName: string)
   const normB = normalizeFoodText(targetName);
   if (!normA || !normB) return false;
   if (normA === normB) return true;
-  if (normA.includes(normB) || normB.includes(normA)) {
-    const shorter = Math.min(normA.length, normB.length);
-    if (shorter >= 4) return true;
+
+  const rawWordsA = extractRawNormalizedWords(candidateName);
+  const rawWordsB = extractRawNormalizedWords(targetName);
+
+  // Prevent derivative items ("huile d'olive", "farine de ble", "jus de pomme") from matching raw whole ingredients
+  for (const deriv of DERIVATIVE_FORM_WORDS) {
+    const inA = rawWordsA.includes(deriv);
+    const inB = rawWordsB.includes(deriv);
+    if (inA !== inB) return false;
   }
 
   const tokensA = extractSignificantTokens(candidateName);
   const tokensB = extractSignificantTokens(targetName);
   if (tokensA.length === 0 || tokensB.length === 0) return false;
 
-  return tokensA.some((ta) =>
-    tokensB.some((tb) => ta === tb || (ta.length >= 4 && tb.length >= 4 && (ta.includes(tb) || tb.includes(ta))))
-  );
+  return tokensA.some((ta) => tokensB.some((tb) => ta === tb));
 }
 
 export function prioritizeActiveIngredients(
@@ -123,15 +149,19 @@ export function prioritizeActiveIngredients(
       continue;
     }
 
-    if (daysRemaining < 0 && !includeExpired) continue;
+    const safety = assessProductSafety(product, todayStr);
+    if (safety.hasIntegrityWarning) continue;
+
+    if (daysRemaining < 0) {
+      if (!includeExpired || !safety.canUseInRecipes) continue;
+    }
 
     let urgencyTier: 1 | 2 | 3 | 4 = 4;
     let urgencyLabel = `Dans ${daysRemaining} jours`;
 
     if (daysRemaining < 0) {
       urgencyTier = 1;
-      const overdue = Math.abs(daysRemaining);
-      urgencyLabel = overdue === 1 ? 'Expiré (-1j)' : `Expiré (-${overdue}j)`;
+      urgencyLabel = 'DDM dépassée (vérifié)';
     } else if (daysRemaining === 0) {
       urgencyTier = 1;
       urgencyLabel = "Expire aujourd'hui";
@@ -158,6 +188,34 @@ export function prioritizeActiveIngredients(
   });
 }
 
+function corpusContainsTerms(corpus: string, terms: string[]): boolean {
+  const padded = ` ${corpus.replace(/'/g, ' ')} `;
+  for (const term of terms) {
+    const normTerm = normalizeFoodText(term).replace(/'/g, ' ');
+    if (!normTerm) continue;
+    const escaped = normTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`(^|\\s)${escaped}(s|x)?(\\s|$)`, 'i');
+    if (regex.test(padded)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const PORK_TERMS = ['porc', 'jambon', 'lardon', 'lardons', 'bacon', 'saucisson', 'chorizo', 'rillettes'];
+const ALCOHOL_TERMS = ['vin', 'biere', 'alcool', 'rhum', 'cidre', 'cognac', 'champagne'];
+const MEAT_AND_SEAFOOD_TERMS = [
+  'viande', 'poulet', 'dinde', 'boeuf', 'veau', 'agneau', 'canard', 'saucisse', 'merguez',
+  ...PORK_TERMS,
+  'poisson', 'saumon', 'thon', 'cabillaud', 'sardine', 'maquereau', 'truite',
+  'crevette', 'crabe', 'homard', 'moule', 'fruits de mer', 'gelatine',
+];
+const ANIMAL_BYPRODUCT_TERMS = [
+  ...ALLERGY_SYNONYMS.lactose,
+  ...ALLERGY_SYNONYMS.oeufs,
+  'miel',
+];
+
 export function recipeContainsAllergy(
   recipe: Pick<Recipe, 'title' | 'description' | 'availableIngredients' | 'missingIngredients' | 'instructions'>,
   allergies: string[]
@@ -178,13 +236,70 @@ export function recipeContainsAllergy(
     const normAllergy = normalizeFoodText(rawAllergy);
     if (!normAllergy) continue;
     const expanded = ALLERGY_SYNONYMS[normAllergy] ?? [normAllergy, singularizeFrenchWord(normAllergy)];
-    for (const term of expanded) {
-      const normTerm = normalizeFoodText(term);
-      if (!normTerm) continue;
-      const regex = new RegExp(`(^|\\s)${normTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(s|x)?(\\s|$)`, 'i');
-      if (regex.test(corpus)) {
-        return true;
-      }
+    if (corpusContainsTerms(corpus, expanded)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function recipeViolatesDiet(
+  recipe: Pick<Recipe, 'title' | 'description' | 'availableIngredients' | 'missingIngredients' | 'instructions'>,
+  diet: string
+): boolean {
+  const normDiet = normalizeFoodText(diet);
+  if (!normDiet) return false;
+
+  const corpus = normalizeFoodText(
+    [
+      recipe.title,
+      recipe.description,
+      ...recipe.availableIngredients.map((i) => i.name),
+      ...recipe.missingIngredients.map((i) => i.name),
+      ...recipe.instructions,
+    ].join(' ')
+  );
+
+  if (normDiet.includes('vegan') || normDiet.includes('vegetalien')) {
+    return corpusContainsTerms(corpus, [...MEAT_AND_SEAFOOD_TERMS, ...ANIMAL_BYPRODUCT_TERMS]);
+  }
+  if (normDiet.includes('vegetarien')) {
+    return corpusContainsTerms(corpus, MEAT_AND_SEAFOOD_TERMS);
+  }
+  if (normDiet.includes('halal')) {
+    return corpusContainsTerms(corpus, [...PORK_TERMS, ...ALCOHOL_TERMS, 'gelatine']);
+  }
+  if (normDiet.includes('sans porc')) {
+    return corpusContainsTerms(corpus, PORK_TERMS);
+  }
+
+  return false;
+}
+
+export function productViolatesAllergyOrDiet(
+  product: Pick<Product, 'name' | 'categoryId'>,
+  allergies: string[],
+  diet: string
+): boolean {
+  const asPseudoRecipe = {
+    title: product.name,
+    description: '',
+    availableIngredients: [],
+    missingIngredients: [],
+    instructions: [],
+  };
+  if (recipeContainsAllergy(asPseudoRecipe, allergies)) return true;
+  if (recipeViolatesDiet(asPseudoRecipe, diet)) return true;
+
+  const normDiet = normalizeFoodText(diet);
+  if (normDiet.includes('vegan') || normDiet.includes('vegetalien')) {
+    if (product.categoryId === 'meat' || product.categoryId === 'seafood' || product.categoryId === 'dairy') {
+      return true;
+    }
+  } else if (normDiet.includes('vegetarien')) {
+    if (product.categoryId === 'meat' || product.categoryId === 'seafood') {
+      return true;
     }
   }
 
@@ -244,11 +359,78 @@ export interface RawRecipeCandidate {
   instructions?: unknown[];
 }
 
+const UNSAFE_ADVICE_PATTERNS: RegExp[] = [
+  /gout(er|ez|e)\s+(un\s+peu\s+)?(pour|avant\s+de)\s+(verifier|savoir|tester|voir\s+si)/i,
+  /test(er|ez)\s+(au\s+gout|en\s+goutant)/i,
+  /si\s+(l\s*odeur|l\s*aspect|cela|ca)\s+(semble|parait)\s+(bon|normal).*aucun\s+risque/i,
+  /odeur\s+(et|ou)\s+(l\s*)?aspect\s+suffi(sen)?t/i,
+  /(consommable|comestible|valable|encore\s+bon|sur)\s+(encore\s+)?\d+\s+jours?\s+apres/i,
+  /\d+\s+jours?\s+(garanti|de\s+surplus|de\s+marge)\s+apres\s+(la\s+)?(date|dlc|ddm|peremption)/i,
+  /ouvrir\s+(l\s*emballage|le\s+paquet)\s+(prolonge|allonge|augmente)/i,
+];
+
+export function recipeContainsUnsafeSafetyAdvice(
+  recipe: Pick<
+    Recipe,
+    'title' | 'description' | 'availableIngredients' | 'missingIngredients' | 'instructions'
+  >
+): boolean {
+  const norm = normalizeFoodText(
+    [
+      recipe.title,
+      recipe.description,
+      ...recipe.availableIngredients.map((i) => i.name),
+      ...recipe.instructions,
+    ].join(' ')
+  );
+  return UNSAFE_ADVICE_PATTERNS.some((pattern) => pattern.test(norm));
+}
+
+export function recipeUsesBlockedProduct(
+  recipe: Pick<
+    Recipe,
+    'title' | 'description' | 'availableIngredients' | 'missingIngredients' | 'instructions'
+  >,
+  prioritized: PrioritizedIngredient[],
+  blockedProducts: Product[]
+): boolean {
+  if (!blockedProducts || blockedProducts.length === 0) return false;
+
+  for (const blocked of blockedProducts) {
+    // If a safe product with matching name exists in prioritized, allow matching that safe item
+    const hasSafeCounterpart = prioritized.some((safe) =>
+      matchesIngredientName(blocked.name, safe.product.name)
+    );
+    if (hasSafeCounterpart) continue;
+
+    const mentionedInIngredients = [
+      ...recipe.availableIngredients,
+      ...recipe.missingIngredients,
+    ].some((ing) => matchesIngredientName(ing.name, blocked.name));
+    if (mentionedInIngredients) return true;
+
+    const textCorpus = normalizeFoodText(
+      [recipe.title, recipe.description, ...recipe.instructions].join(' ')
+    );
+    const normBlocked = normalizeFoodText(blocked.name);
+    if (normBlocked.length >= 4 && textCorpus.includes(normBlocked)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function validateAndNormalizeRecipes(
   candidates: RawRecipeCandidate[],
   prioritized: PrioritizedIngredient[],
-  prefs: RecipePreferences
+  prefs: RecipePreferences,
+  options: { blockedProducts?: Product[]; todayDateStr?: string } = {}
 ): Recipe[] {
+  const todayStr = options.todayDateStr ?? getTodayDateString();
+  const safePrioritized = prioritized.filter(
+    (item) => assessProductSafety(item.product, todayStr).canUseInRecipes
+  );
+  const blockedProducts = options.blockedProducts ?? [];
   const results: Recipe[] = [];
   const seenTitles = new Set<string>();
 
@@ -273,7 +455,7 @@ export function validateAndNormalizeRecipes(
       const key = normalizeFoodText(cleanName);
       if (!key) continue;
 
-      const matched = findMatchingInventoryItem(cleanName, prioritized);
+      const matched = findMatchingInventoryItem(cleanName, safePrioritized);
       const qty = clampPositiveNumber(item.quantity, matched ? Math.min(matched.product.quantity, 1) : 1);
       const unit =
         typeof item.unit === 'string' && item.unit.trim()
@@ -315,9 +497,10 @@ export function validateAndNormalizeRecipes(
     const availableIngredients = Array.from(availableMap.values());
     const missingIngredients = Array.from(missingMap.values());
 
-    // Must use at least one real product from inventory when inventory is non-empty
+    // Must use at least one real safe product from inventory when inventory is non-empty
     const usesRealInventory = availableIngredients.some((ing) => Boolean(ing.productId));
-    if (prioritized.length > 0 && !usesRealInventory) continue;
+    if (safePrioritized.length > 0 && !usesRealInventory) continue;
+    if (safePrioritized.length === 0) continue;
 
     const instructions = Array.isArray(raw.instructions)
       ? raw.instructions
@@ -339,7 +522,6 @@ export function validateAndNormalizeRecipes(
     const difficulty = normalizeDifficulty(raw.difficulty);
     const servings = Math.max(1, Math.min(12, Math.round(Number(raw.servings ?? prefs.servings) || prefs.servings)));
 
-    // Strict allergy exclusion check
     const candidateRecipe: Recipe = {
       id:
         typeof raw.id === 'string' && raw.id.trim()
@@ -364,7 +546,11 @@ export function validateAndNormalizeRecipes(
       expirationPreventionScore: 0,
     };
 
+    // Strict food safety, allergy, and dietary regime enforcement
+    if (recipeContainsUnsafeSafetyAdvice(candidateRecipe)) continue;
+    if (recipeUsesBlockedProduct(candidateRecipe, safePrioritized, blockedProducts)) continue;
     if (recipeContainsAllergy(candidateRecipe, prefs.allergies)) continue;
+    if (recipeViolatesDiet(candidateRecipe, prefs.diet)) continue;
 
     if (prefs.maxPrepMinutes !== null && prepTimeMinutes > prefs.maxPrepMinutes) {
       continue;
@@ -382,7 +568,7 @@ export function validateAndNormalizeRecipes(
     for (const ing of availableIngredients) {
       if (!ing.productId || matchedProductIds.has(ing.productId)) continue;
       matchedProductIds.add(ing.productId);
-      const item = prioritized.find((p) => p.product.id === ing.productId);
+      const item = safePrioritized.find((p) => p.product.id === ing.productId);
       if (!item) continue;
 
       if (item.daysRemaining <= 3) {
@@ -483,10 +669,34 @@ const FALLBACK_TEMPLATES: RecipeTemplate[] = [
     ],
   },
   {
+    id: 'tpl_poelee_legumes_herbes',
+    title: 'Poêlée méditerranéenne de légumes et herbes',
+    description:
+      'Une poêlée végétale colorée et parfumée aux herbes pour cuisiner vos légumes et féculents sans allergène.',
+    cuisine: 'Méditerranéenne',
+    prepTimeMinutes: 10,
+    cookTimeMinutes: 15,
+    difficulty: 'Facile',
+    imageTheme: 'gratin',
+    keywords: ['courgette', 'tomate', 'aubergine', 'poivron', 'carotte', 'oignon', 'riz', 'pomme de terre'],
+    categories: ['vegetables', 'canned', 'pantry_dry'],
+    staples: [
+      { name: "Huile d'olive", quantity: 1, unit: 'c. à soupe' },
+      { name: 'Herbes de Provence', quantity: 1, unit: 'c. à café' },
+      { name: 'Sel', quantity: 1, unit: 'pincée' },
+      { name: 'Poivre', quantity: 1, unit: 'pincée' },
+    ],
+    instructions: [
+      'Lavez et coupez les légumes en dés de taille homogène.',
+      "Faites chauffer l'huile d'olive dans une grande poêle et saisissez les légumes 12 à 15 minutes à feu moyen.",
+      'Ajoutez les herbes de Provence, salez, poivrez et servez bien chaud.',
+    ],
+  },
+  {
     id: 'tpl_tajine_marocain',
     title: 'Tajine express parfumé aux épices',
     description:
-      'Un mijoté chaleureux aux saveurs marocaines idéal pour valoriser légumes, viandes ou légumineuses.',
+      'Un mijoté chaleureux aux saveurs marocaines idéal pour valoriser légumes, légumineuses ou protéines.',
     cuisine: 'Marocaine',
     prepTimeMinutes: 15,
     cookTimeMinutes: 25,
@@ -501,7 +711,7 @@ const FALLBACK_TEMPLATES: RecipeTemplate[] = [
       { name: 'Sel', quantity: 1, unit: 'pincée' },
     ],
     instructions: [
-      'Émincez les légumes et coupez les protéines disponibles en cubes moyens.',
+      'Émincez les légumes disponibles et taillez les autres ingrédients en morceaux moyens.',
       "Faites revenir l'oignon et les épices dans l'huile d'olive pendant 3 minutes à feu doux.",
       'Ajoutez vos ingrédients du réfrigérateur et du placard avec un demi-verre d’eau, puis couvrez.',
       'Laissez mijoter 20 à 25 minutes jusqu’à ce que les légumes soient fondants.',
@@ -555,13 +765,38 @@ const FALLBACK_TEMPLATES: RecipeTemplate[] = [
       'Terminez par un filet de miel et dégustez immédiatement.',
     ],
   },
+  {
+    id: 'tpl_salade_fruits_frais',
+    title: 'Salade fraîcheur de fruits de saison',
+    description:
+      'Un dessert vitaminé, 100 % végétal et sans cuisson pour sauver vos fruits mûrs rapidement.',
+    cuisine: 'Internationale',
+    prepTimeMinutes: 6,
+    cookTimeMinutes: 0,
+    difficulty: 'Facile',
+    imageTheme: 'bol_sucre',
+    keywords: ['fraise', 'pomme', 'banane', 'poire', 'orange', 'kiwi', 'mangue', 'citron'],
+    categories: ['fruits'],
+    staples: [
+      { name: 'Jus de citron', quantity: 1, unit: 'c. à soupe' },
+      { name: 'Menthe fraîche', quantity: 4, unit: 'feuilles' },
+    ],
+    instructions: [
+      'Rincez et découpez les fruits frais en morceaux réguliers dans un saladier.',
+      'Arrosez avec un trait de jus de citron pour préserver la fraîcheur et les couleurs.',
+      'Parsemez de menthe ciselée et dégustez bien frais.',
+    ],
+  },
 ];
 
 export function generateFallbackRecipes(
   prioritized: PrioritizedIngredient[],
   prefs: RecipePreferences
 ): Recipe[] {
-  if (prioritized.length === 0) return [];
+  const safePrioritized = prioritized.filter(
+    (item) => !productViolatesAllergyOrDiet(item.product, prefs.allergies, prefs.diet)
+  );
+  if (safePrioritized.length === 0) return [];
 
   const candidates: RawRecipeCandidate[] = [];
 
@@ -572,7 +807,7 @@ export function generateFallbackRecipes(
     }
 
     const matchedItems: PrioritizedIngredient[] = [];
-    for (const item of prioritized) {
+    for (const item of safePrioritized) {
       const normName = normalizeFoodText(item.product.name);
       const matchesKeyword = tpl.keywords.some((kw) => normName.includes(normalizeFoodText(kw)));
       const matchesCat = tpl.categories.includes(item.product.categoryId);
@@ -581,13 +816,13 @@ export function generateFallbackRecipes(
       }
     }
 
-    // Ensure at least the top urgent items get included if no keyword matched directly
+    // Ensure at least the top safe urgent items get included if no keyword matched directly
     const selectedFromInventory =
-      matchedItems.length > 0 ? matchedItems.slice(0, 5) : prioritized.slice(0, 3);
+      matchedItems.length > 0 ? matchedItems.slice(0, 5) : safePrioritized.slice(0, 3);
 
     const availableIngredients = selectedFromInventory.map((item) => ({
       name: item.product.name,
-      quantity: Math.max(1, Math.min(item.product.quantity, prefs.servings)),
+      quantity: Math.max(0.1, Math.min(item.product.quantity, prefs.servings)),
       unit: item.product.unit,
     }));
 
@@ -611,41 +846,78 @@ export function generateFallbackRecipes(
     });
   }
 
-  let validated = validateAndNormalizeRecipes(candidates, prioritized, prefs);
+  const validated = validateAndNormalizeRecipes(candidates, safePrioritized, prefs);
 
-  // If filters (like cuisine/difficulty/maxPrep) left < 3 recipes, synthesize adaptive express bowl/poêlée from top urgent items
-  if (validated.length < 3) {
-    const topItems = prioritized.slice(0, 4);
-    const expressBowl: RawRecipeCandidate = {
+  // If filters (like diet/allergies/cuisine/difficulty/maxPrep) left < 3 recipes, synthesize adaptive express bowls from safe items
+  const adaptiveTemplates: Array<{
+    id: string;
+    title: string;
+    instructions: string[];
+    imageTheme: RecipeImageTheme;
+  }> = [
+    {
       id: 'tpl_express_antigaspi',
-      title: `Assiette anti-gaspi aux ${topItems[0].product.name.toLowerCase()}`,
-      description: `Une préparation rapide imaginée autour de vos ${topItems.length} produits prioritaires.`,
+      title: `Assiette anti-gaspi aux ${safePrioritized[0].product.name.toLowerCase()}`,
+      imageTheme: safePrioritized[0].product.categoryId === 'fruits' ? 'bol_sucre' : 'gratin',
+      instructions: [
+        `Préparez en priorité ${safePrioritized.slice(0, 4).map((i) => i.product.name).join(', ')}.`,
+        'Découpez ou assemblez les ingrédients selon leur texture (cuisson douce à la poêle pour les produits salés, dressage frais pour les fruits).',
+        'Assaisonnez selon votre goût et servez immédiatement pour éviter tout gaspillage.',
+      ],
+    },
+    {
+      id: 'tpl_express_mijote_doux',
+      title: `Poêlée express aux ${safePrioritized[0].product.name.toLowerCase()}`,
+      imageTheme: 'tajine',
+      instructions: [
+        'Coupez vos ingrédients prioritaires en morceaux réguliers.',
+        "Faites revenir quelques minutes à la poêle avec un filet d'huile d'olive et vos épices préférées.",
+        'Servez aussitôt bien chaud.',
+      ],
+    },
+    {
+      id: 'tpl_express_assiette_composee',
+      title: `Bol composé zéro gaspi (${safePrioritized.slice(0, 2).map((i) => i.product.name.toLowerCase()).join(' & ')})`,
+      imageTheme: 'bol_sucre',
+      instructions: [
+        'Rincez et préparez les ingrédients frais sélectionnés.',
+        'Disposez-les harmonieusement dans un grand bol avec un assaisonnement simple.',
+        'Dégustez sans attendre.',
+      ],
+    },
+  ];
+
+  if (validated.length < 3) {
+    const topItems = safePrioritized.slice(0, 4);
+    const adaptiveCandidates: RawRecipeCandidate[] = adaptiveTemplates.map((ad) => ({
+      id: ad.id,
+      title: ad.title,
+      description: `Une préparation rapide imaginée autour de vos ${topItems.length} produits prioritaires compatibles.`,
       cuisine: prefs.cuisine !== 'all' ? prefs.cuisine : 'Internationale',
       prepTimeMinutes: Math.min(10, prefs.maxPrepMinutes ?? 10),
       cookTimeMinutes: 10,
       difficulty: prefs.difficulty !== 'all' ? prefs.difficulty : 'Facile',
       servings: prefs.servings,
-      imageTheme: topItems[0].product.categoryId === 'fruits' ? 'bol_sucre' : 'gratin',
+      imageTheme: ad.imageTheme,
       availableIngredients: topItems.map((item) => ({
         name: item.product.name,
-        quantity: Math.min(item.product.quantity, prefs.servings),
+        quantity: Math.max(0.1, Math.min(item.product.quantity, prefs.servings)),
         unit: item.product.unit,
       })),
       missingIngredients: [
         { name: "Huile d'olive", quantity: 1, unit: 'c. à soupe' },
         { name: 'Sel', quantity: 1, unit: 'pincée' },
       ],
-      instructions: [
-        `Préparez en priorité ${topItems.map((i) => i.product.name).join(', ')}.`,
-        'Découpez ou assemblez les ingrédients selon leur texture (cuisson douce à la poêle pour les produits salés, dressage frais pour les fruits et laitiers).',
-        'Assaisonnez selon votre goût et servez immédiatement pour éviter tout gaspillage.',
-      ],
-    };
+      instructions: ad.instructions,
+    }));
 
-    const extra = validateAndNormalizeRecipes([expressBowl], prioritized, prefs);
+    const extra = validateAndNormalizeRecipes(adaptiveCandidates, safePrioritized, prefs);
     const existingIds = new Set(validated.map((r) => r.id));
     for (const r of extra) {
-      if (!existingIds.has(r.id)) validated.push(r);
+      if (!existingIds.has(r.id)) {
+        validated.push(r);
+        existingIds.add(r.id);
+      }
     }
   }
 
@@ -672,7 +944,13 @@ export function computeInventoryAfterPreparation(
 } {
   const selectionMap = new Map<string, IngredientConsumptionSelection>();
   for (const sel of selections) {
-    if (sel.selected && sel.consumedQuantity > 0) {
+    if (
+      sel.selected &&
+      typeof sel.productId === 'string' &&
+      sel.productId.length > 0 &&
+      Number.isFinite(sel.consumedQuantity) &&
+      sel.consumedQuantity > 0
+    ) {
       selectionMap.set(sel.productId, sel);
     }
   }
@@ -680,9 +958,12 @@ export function computeInventoryAfterPreparation(
   const changedProducts: Product[] = [];
   const updatedProducts = products.map((product) => {
     const sel = selectionMap.get(product.id);
-    if (!sel || product.status !== 'active') return product;
+    if (!sel || product.status !== 'active' || product.quantity <= 0) return product;
 
-    const remaining = Math.round((product.quantity - sel.consumedQuantity) * 100) / 100;
+    const remaining = Math.max(
+      0,
+      Math.round((product.quantity - sel.consumedQuantity) * 100) / 100
+    );
     const isDepleted = remaining <= 0;
 
     const nextProduct: Product = {

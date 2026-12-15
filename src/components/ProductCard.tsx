@@ -1,8 +1,15 @@
 import { useState } from 'react';
-import { Check } from 'lucide-react';
+import { AlertTriangle, Check } from 'lucide-react';
 import type { Product } from '../types/freshy.ts';
 import { getCategoryById, STORAGE_LABELS, UNIT_LABELS } from '../lib/categories.ts';
-import { formatFrenchDate, getExpirationBadgeInfo } from '../lib/expiration.ts';
+import {
+  assessProductSafety,
+  EXPIRATION_TYPE_SHORT_LABELS,
+  formatFrenchDate,
+  getExpirationBadgeInfo,
+  PACKAGE_STATUS_LABELS,
+  STORAGE_CONDITION_LABELS,
+} from '../lib/expiration.ts';
 import { CategoryIcon } from './CategoryIcon.tsx';
 import { STORAGE_THEME, StorageIcon } from './StorageIcon.tsx';
 
@@ -22,8 +29,12 @@ export function ProductCard({
   const [imgError, setImgError] = useState(false);
   const category = getCategoryById(product.categoryId);
   const expiry = getExpirationBadgeInfo(product.expirationDate);
+  const safety = assessProductSafety(product);
   const unitText = UNIT_LABELS[product.unit]?.short ?? product.unit;
   const storageText = STORAGE_LABELS[product.storageLocation];
+  const expTypeLabel = EXPIRATION_TYPE_SHORT_LABELS[safety.expirationType];
+  const conditionLabel = STORAGE_CONDITION_LABELS[safety.storageCondition];
+  const pkgLabel = PACKAGE_STATUS_LABELS[safety.packageStatus];
   const isArchived = product.status !== 'active';
 
   const statusLabel =
@@ -34,6 +45,10 @@ export function ProductCard({
         : expiry.shortLabel;
 
   const statusColor = isArchived ? '#7A847D' : expiry.textColor;
+  const showCardWarning =
+    !isArchived &&
+    (safety.isExpired || safety.hasIntegrityWarning) &&
+    Boolean(safety.warningMessage);
 
   if (variant === 'list') {
     return (
@@ -85,13 +100,33 @@ export function ProductCard({
               <span>{storageText}</span>
             </p>
 
-            <p className="mt-1 text-xs text-[#7A847D] font-mono tabular-nums">
-              DLC {formatFrenchDate(product.expirationDate)}
+            <p className="mt-1 text-xs text-[#7A847D] truncate">
+              <span className="font-mono tabular-nums">
+                {expTypeLabel} {formatFrenchDate(product.expirationDate)}
+              </span>
+              <span aria-hidden="true" className="mx-1.5">·</span>
+              <span>{conditionLabel}</span>
+              <span aria-hidden="true" className="mx-1.5">·</span>
+              <span>{pkgLabel}</span>
             </p>
+
+            {showCardWarning && (
+              <p
+                className={`mt-1 text-[11px] font-medium line-clamp-1 ${
+                  safety.warningSeverity === 'danger'
+                    ? 'text-[#C53030]'
+                    : safety.warningSeverity === 'warning'
+                      ? 'text-[#B4690E]'
+                      : 'text-[#2E7D5B]'
+                }`}
+              >
+                {safety.postExpiryCategoryLabel ?? safety.warningMessage}
+              </p>
+            )}
           </div>
         </button>
 
-        {!isArchived && (
+        {!isArchived && !safety.mustDiscardRecommended && (
           <button
             type="button"
             onClick={(e) => {
@@ -151,7 +186,30 @@ export function ProductCard({
             </span>
           </p>
 
-          <div className="mt-3 pt-2.5 border-t border-[#202923]/6 flex items-center justify-between gap-2">
+          <p className="mt-1 text-[11px] text-[#7A847D] truncate">
+            <span>{expTypeLabel}</span>
+            <span aria-hidden="true" className="mx-1.5">·</span>
+            <span>{conditionLabel}</span>
+            <span aria-hidden="true" className="mx-1.5">·</span>
+            <span>{pkgLabel}</span>
+          </p>
+
+          {showCardWarning && (
+            <div
+              className={`mt-2 rounded-xl px-2.5 py-2 text-[11px] leading-snug flex items-start gap-1.5 ${
+                safety.warningSeverity === 'danger'
+                  ? 'bg-[#FDECEC] text-[#9B2C2C]'
+                  : safety.warningSeverity === 'warning'
+                    ? 'bg-[#FEF5E7] text-[#9C5700]'
+                    : 'bg-[#E8F3EC]/70 text-[#2E7D5B]'
+              }`}
+            >
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span className="line-clamp-2">{safety.warningMessage}</span>
+            </div>
+          )}
+
+          <div className="mt-auto pt-3 border-t border-[#202923]/6 flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div
                 className="font-mono text-xs font-semibold tabular-nums truncate"
@@ -174,7 +232,7 @@ export function ProductCard({
         </div>
       </button>
 
-      {!isArchived && (
+      {!isArchived && !safety.mustDiscardRecommended && (
         <div className="px-3.5 pb-3.5">
           <button
             type="button"

@@ -5,12 +5,15 @@ import type {
   Recipe,
   RecipePreferences,
 } from '../types/freshy.ts';
+import { assessProductSafety, getTodayDateString } from '../lib/expiration.ts';
 import {
   DEFAULT_RECIPE_PREFERENCES,
   generateFallbackRecipes,
+  matchesIngredientName,
   normalizeFoodText,
   prioritizeActiveIngredients,
   recipeContainsAllergy,
+  recipeViolatesDiet,
   validateAndNormalizeRecipes,
   type RawRecipeCandidate,
 } from '../lib/recipes-engine.ts';
@@ -168,16 +171,30 @@ function sanitizePreferences(raw: unknown): RecipePreferences {
   };
 }
 
+export interface RecipeAiClientLike {
+  models: {
+    generateContent: (args: unknown) => Promise<{ text?: string }>;
+  };
+}
+
 export async function suggestRecipesFromInventory(input: {
   products: Product[];
   preferences?: unknown;
   excludeTitles?: string[];
   todayDateStr?: string;
+  aiClient?: RecipeAiClientLike | null;
 }): Promise<SuggestRecipesResult> {
+  const todayDateStr = input.todayDateStr ?? getTodayDateString();
   const prefs = sanitizePreferences(input.preferences);
   const prioritized = prioritizeActiveIngredients(input.products, {
-    todayDateStr: input.todayDateStr,
+    todayDateStr,
     includeExpired: prefs.includeExpired,
+  });
+
+  const blockedProducts = input.products.filter((p) => {
+    if (p.status !== 'active' || p.quantity <= 0) return false;
+    const safety = assessProductSafety(p, todayDateStr);
+    return !safety.canUseInRecipes;
   });
 
   if (prioritized.length === 0) {
@@ -185,11 +202,12 @@ export async function suggestRecipesFromInventory(input: {
       recipes: [],
       prioritizedIngredients: [],
       source: 'fallback',
-      message: 'Ajoutez des produits actifs à votre stock pour obtenir des idées de recettes.',
+      message:
+        'Aucun produit sûr et éligible disponible. Ajoutez des produits actifs ou vérifiez manuellement vos DDM dépassées intactes.',
     };
   }
 
-  const ai = getGeminiClient();
+  const ai = input.aiClient !== undefined ? input.aiClient : getGeminiClient();
   if (!ai) {
     return {
       recipes: generateFallbackRecipes(prioritized, prefs),
@@ -198,15 +216,21 @@ export async function suggestRecipesFromInventory(input: {
     };
   }
 
-  const inventoryPromptList = prioritized.slice(0, 45).map((item) => ({
-    name: item.product.name,
-    category: item.product.categoryId,
-    quantity: item.product.quantity,
-    unit: item.product.unit,
-    daysRemaining: item.daysRemaining,
-    urgency: item.urgencyLabel,
-    storage: item.product.storageLocation,
-  }));
+  const inventoryPromptList = prioritized.slice(0, 45).map((item) => {
+    const safety = assessProductSafety(item.product, todayDateStr);
+    return {
+      name: item.product.name,
+      category: item.product.categoryId,
+      quantity: item.product.quantity,
+      unit: item.product.unit,
+      daysRemaining: item.daysRemaining,
+      urgency: item.urgencyLabel,
+      storage: item.product.storageLocation,
+      expirationType: safety.expirationType,
+      storageCondition: safety.storageCondition,
+      packageStatus: safety.packageStatus,
+    };
+  });
 
   const excludeTitles = Array.isArray(input.excludeTitles)
     ? input.excludeTitles.filter((t): t is string => typeof t === 'string').slice(0, 12)
@@ -217,10 +241,14 @@ export async function suggestRecipesFromInventory(input: {
     'Réponds STRICTEMENT en français avec un objet JSON conforme au schéma fourni.',
     'Propose entre 3 et 5 recettes réalistes, savoureuses et faisables à la maison.',
     'RÈGLE CRITIQUE 1 : Priorise au maximum les ingrédients dont daysRemaining <= 3 (aujourd’hui, demain, ou sous 3 jours).',
-    'RÈGLE CRITIQUE 2 : Dans availableIngredients, n’inscris QUE des ingrédients présents dans l’inventaire de l’utilisateur (ou explicitement déclarés dans pantryStaples). Tout autre ingrédient (sel, huile, épices non déclarés, accompagnements) DOIT aller dans missingIngredients.',
+    'RÈGLE CRITIQUE 2 : Dans availableIngredients, n’inscris QUE des ingrédients présents dans inventaire_actif_trie (ou explicitement déclarés dans pantryStaples). Tout autre ingrédient (sel, huile, épices non déclarés, accompagnements) DOIT aller dans missingIngredients.',
     'RÈGLE CRITIQUE 3 : Respecte ABSOLUMENT les allergies et intolérances : n’inclus aucun allergène déclaré ni dérivé dans aucune recette.',
     'RÈGLE CRITIQUE 4 : Choisis imageTheme parmi exactement : "gratin", "tajine", "saumon", "omelette", "bol_sucre".',
     'RÈGLE CRITIQUE 5 : difficulty doit être exactement "Facile", "Moyen" ou "Difficile".',
+    'RÈGLE SÉCURITÉ ALIMENTAIRE 1 : Ne propose JAMAIS de produit dont la DLC est dépassée, dont la date est dépassée sans type précisé, ou dont l’emballage est abîmé / la chaîne du froid rompue.',
+    'RÈGLE SÉCURITÉ ALIMENTAIRE 2 : Ne calcule et n’invente JAMAIS un nombre de jours garantis de consommation après une date dépassée.',
+    'RÈGLE SÉCURITÉ ALIMENTAIRE 3 : Ne conseille JAMAIS de goûter un produit pour vérifier s’il est encore consommable, et n’affirme jamais que l’odeur ou l’aspect suffisent à garantir la sécurité alimentaire.',
+    'RÈGLE SÉCURITÉ ALIMENTAIRE 4 : L’ouverture d’un emballage ne prolonge jamais sa durée de consommation sûre.',
   ].join('\n');
 
   const userPrompt = JSON.stringify({
@@ -256,7 +284,10 @@ export async function suggestRecipesFromInventory(input: {
 
     const parsed = JSON.parse(rawText) as { recipes?: RawRecipeCandidate[] };
     const candidates = Array.isArray(parsed?.recipes) ? parsed.recipes : [];
-    const validated = validateAndNormalizeRecipes(candidates, prioritized, prefs);
+    const validated = validateAndNormalizeRecipes(candidates, prioritized, prefs, {
+      blockedProducts,
+      todayDateStr,
+    });
 
     if (validated.length === 0) {
       return {
@@ -327,24 +358,25 @@ export async function suggestIngredientSubstitutions(input: {
         const list = Array.isArray(parsed?.substitutes) ? parsed.substitutes : [];
         const cleaned: SubstitutionOption[] = list
           .filter((s) => s && typeof s.name === 'string' && s.name.trim())
-          .filter(
-            (s) =>
-              !recipeContainsAllergy(
-                {
-                  title: s.name!,
-                  description: s.reason ?? '',
-                  availableIngredients: [],
-                  missingIngredients: [],
-                  instructions: [],
-                },
-                prefs.allergies
-              )
-          )
+          .filter((s) => {
+            const pseudo = {
+              title: s.name!,
+              description: s.reason ?? '',
+              availableIngredients: [],
+              missingIngredients: [],
+              instructions: [],
+            };
+            return (
+              !recipeContainsAllergy(pseudo, prefs.allergies) &&
+              !recipeViolatesDiet(pseudo, prefs.diet)
+            );
+          })
           .slice(0, 3)
           .map((s) => {
             const name = s.name!.trim().slice(0, 80);
-            const normSub = normalizeFoodText(name);
-            const matched = prioritized.find((p) => normalizeFoodText(p.product.name).includes(normSub) || normSub.includes(normalizeFoodText(p.product.name)));
+            const matched = prioritized.find((p) =>
+              matchesIngredientName(name, p.product.name)
+            );
             return {
               name,
               quantity: Number(s.quantity) > 0 ? Number(s.quantity) : 1,
@@ -366,19 +398,18 @@ export async function suggestIngredientSubstitutions(input: {
 
   // Deterministic fallback substitutions
   const fallbackPool: SubstitutionOption[] = [];
-  for (const item of prioritized.slice(0, 6)) {
+  for (const item of prioritized.slice(0, 8)) {
     if (normalizeFoodText(item.product.name) === normalizeFoodText(cleanTarget)) continue;
+    const pseudo = {
+      title: item.product.name,
+      description: '',
+      availableIngredients: [],
+      missingIngredients: [],
+      instructions: [],
+    };
     if (
-      recipeContainsAllergy(
-        {
-          title: item.product.name,
-          description: '',
-          availableIngredients: [],
-          missingIngredients: [],
-          instructions: [],
-        },
-        prefs.allergies
-      )
+      recipeContainsAllergy(pseudo, prefs.allergies) ||
+      recipeViolatesDiet(pseudo, prefs.diet)
     ) {
       continue;
     }
@@ -430,7 +461,7 @@ export async function suggestIngredientSubstitutions(input: {
     {
       match: 'saumon',
       sub: {
-        name: 'Filet de cabillaud ou tofu ferme',
+        name: 'Tofu ferme mariné',
         quantity: 200,
         unit: 'g',
         reason: 'Protéine douce adaptée à la cuisson poêlée',
@@ -442,7 +473,19 @@ export async function suggestIngredientSubstitutions(input: {
   const normTarget = normalizeFoodText(cleanTarget);
   for (const entry of genericSwaps) {
     if (normTarget.includes(entry.match)) {
-      fallbackPool.push(entry.sub);
+      const pseudo = {
+        title: entry.sub.name,
+        description: entry.sub.reason,
+        availableIngredients: [],
+        missingIngredients: [],
+        instructions: [],
+      };
+      if (
+        !recipeContainsAllergy(pseudo, prefs.allergies) &&
+        !recipeViolatesDiet(pseudo, prefs.diet)
+      ) {
+        fallbackPool.push(entry.sub);
+      }
     }
   }
 

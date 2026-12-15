@@ -65,6 +65,35 @@
           "type": "string",
           "enum": ["refrigerator", "freezer", "pantry"]
         },
+        "expirationType": {
+          "type": "string",
+          "enum": ["use_by", "best_before", "unknown"]
+        },
+        "postExpirationPolicy": {
+          "type": "string",
+          "enum": ["never", "check_before_consumption", "not_applicable"]
+        },
+        "storageCondition": {
+          "type": "string",
+          "enum": ["refrigerator", "freezer", "room_temperature", "unknown"]
+        },
+        "packageStatus": {
+          "type": "string",
+          "enum": ["unopened", "opened", "unknown"]
+        },
+        "packagingDamaged": {
+          "type": "boolean"
+        },
+        "coldChainBroken": {
+          "type": "boolean"
+        },
+        "ddmReviewedUsable": {
+          "type": "boolean"
+        },
+        "ddmReviewedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
         "notes": {
           "type": "string",
           "maxLength": 500
@@ -120,7 +149,7 @@
         },
         "notificationType": {
           "type": "string",
-          "enum": ["J-3", "J-1", "J-0", "expired"]
+          "enum": ["J-3", "J-1", "J-0", "expired", "expired_dlc", "expired_ddm"]
         },
         "title": {
           "type": "string",
@@ -235,6 +264,70 @@
         }
       },
       "required": ["userId", "endpoint", "p256dh", "auth", "createdAt"]
+    },
+    "UserRecipeProfile": {
+      "title": "UserRecipeProfile",
+      "description": "Cross-device recipe preferences, dietary restrictions, pantry staples, and saved favorite recipes.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "cuisine": {
+          "type": "string",
+          "enum": ["all", "Marocaine", "Méditerranéenne", "Internationale"]
+        },
+        "diet": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "allergies": {
+          "type": "array",
+          "description": "Bounded list of declared user allergies (max 15)."
+        },
+        "pantryStaples": {
+          "type": "array",
+          "description": "Bounded list of pantry staples (max 20)."
+        },
+        "maxPrepMinutes": {
+          "type": "number",
+          "description": "Optional max prep minutes (1-180) or null."
+        },
+        "difficulty": {
+          "type": "string",
+          "enum": ["all", "Facile", "Moyen", "Difficile"]
+        },
+        "servings": {
+          "type": "number",
+          "description": "Default servings count (1-12)."
+        },
+        "includeExpired": {
+          "type": "boolean"
+        },
+        "favorites": {
+          "type": "array",
+          "description": "Bounded list of saved favorite recipes (max 30)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "cuisine",
+        "diet",
+        "allergies",
+        "pantryStaples",
+        "difficulty",
+        "servings",
+        "includeExpired",
+        "favorites",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -253,6 +346,10 @@
     "/pushSubscriptions/{subscriptionId}": {
       "schema": { "$ref": "#/entities/PushSubscriptionRecord" },
       "description": "Per-user Web Push subscription metadata."
+    },
+    "/userRecipeProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/UserRecipeProfile" },
+      "description": "Per-user recipe preferences, allergies, pantry staples, and favorite recipes."
     }
   }
 }

@@ -7,6 +7,7 @@ import {
   type NotificationPreferenceFlags,
 } from '../lib/notifications-engine.ts';
 import { getTodayDateString } from '../lib/expiration.ts';
+import type { ExpirationType, NotificationType } from '../types/freshy.ts';
 
 export interface PushSubscriptionPayload {
   endpoint: string;
@@ -20,6 +21,7 @@ export interface SyncedProductEntry {
   id: string;
   name: string;
   expirationDate: string;
+  expirationType?: ExpirationType;
   status: 'active' | 'consumed' | 'discarded';
 }
 
@@ -217,7 +219,7 @@ export async function runScheduledExpirationCheck(options?: {
       const [productId, notificationType, scheduledFor] = key.split('__');
       return {
         productId,
-        notificationType: notificationType as 'J-3' | 'J-1' | 'J-0' | 'expired',
+        notificationType: notificationType as NotificationType,
         scheduledFor,
       };
     });

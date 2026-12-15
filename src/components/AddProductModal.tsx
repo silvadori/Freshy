@@ -1,14 +1,31 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Camera, ImagePlus, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Camera, ImagePlus, Trash2, X } from 'lucide-react';
 import type {
   CategoryId,
+  ExpirationType,
+  PackageStatus,
+  PostExpirationPolicy,
   Product,
   ProductInput,
   ProductUnit,
+  StorageCondition,
   StorageLocation,
 } from '../types/freshy.ts';
 import { FRESHY_CATEGORIES, STORAGE_LABELS, UNIT_LABELS } from '../lib/categories.ts';
-import { addDaysToDateString, getTodayDateString } from '../lib/expiration.ts';
+import {
+  addDaysToDateString,
+  DLC_VS_DDM_EXPLANATION,
+  EXPIRATION_TYPE_LABELS,
+  getTodayDateString,
+  inferStorageConditionFromLocation,
+  PACKAGE_STATUS_LABELS,
+  POST_EXPIRATION_POLICY_LABELS,
+  resolveExpirationType,
+  resolvePackageStatus,
+  resolvePostExpirationPolicy,
+  resolveStorageCondition,
+  STORAGE_CONDITION_LABELS,
+} from '../lib/expiration.ts';
 import { compressProductImage } from '../lib/image-utils.ts';
 import { STORAGE_THEME, StorageIcon } from './StorageIcon.tsx';
 
@@ -21,6 +38,14 @@ interface AddProductModalProps {
 
 const UNITS: ProductUnit[] = ['piece', 'g', 'kg', 'ml', 'L', 'package'];
 const STORAGES: StorageLocation[] = ['refrigerator', 'freezer', 'pantry'];
+const EXPIRATION_TYPES: ExpirationType[] = ['use_by', 'best_before', 'unknown'];
+const STORAGE_CONDITIONS: StorageCondition[] = [
+  'refrigerator',
+  'freezer',
+  'room_temperature',
+  'unknown',
+];
+const PACKAGE_STATUSES: PackageStatus[] = ['unopened', 'opened', 'unknown'];
 
 export function AddProductModal({
   isOpen,
@@ -37,6 +62,14 @@ export function AddProductModal({
   const [quantity, setQuantity] = useState('1');
   const [unit, setUnit] = useState<ProductUnit>('piece');
   const [storageLocation, setStorageLocation] = useState<StorageLocation>('refrigerator');
+  const [expirationType, setExpirationType] = useState<ExpirationType>('unknown');
+  const [postExpirationPolicy, setPostExpirationPolicy] =
+    useState<PostExpirationPolicy>('not_applicable');
+  const [storageCondition, setStorageCondition] = useState<StorageCondition>('refrigerator');
+  const [storageConditionTouched, setStorageConditionTouched] = useState(false);
+  const [packageStatus, setPackageStatus] = useState<PackageStatus>('unknown');
+  const [packagingDamaged, setPackagingDamaged] = useState(false);
+  const [coldChainBroken, setColdChainBroken] = useState(false);
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,6 +80,11 @@ export function AddProductModal({
   useEffect(() => {
     if (!isOpen) return;
     if (editingProduct) {
+      const resolvedExpType = resolveExpirationType(editingProduct);
+      const resolvedPolicy = resolvePostExpirationPolicy(
+        resolvedExpType,
+        editingProduct.postExpirationPolicy
+      );
       setName(editingProduct.name);
       setImageUrl(editingProduct.imageUrl);
       setCategoryId(editingProduct.categoryId);
@@ -55,6 +93,13 @@ export function AddProductModal({
       setQuantity(String(editingProduct.quantity));
       setUnit(editingProduct.unit);
       setStorageLocation(editingProduct.storageLocation);
+      setExpirationType(resolvedExpType);
+      setPostExpirationPolicy(resolvedPolicy);
+      setStorageCondition(resolveStorageCondition(editingProduct));
+      setStorageConditionTouched(Boolean(editingProduct.storageCondition));
+      setPackageStatus(resolvePackageStatus(editingProduct));
+      setPackagingDamaged(editingProduct.packagingDamaged === true);
+      setColdChainBroken(editingProduct.coldChainBroken === true);
       setNotes(editingProduct.notes || '');
     } else {
       const t = getTodayDateString();
@@ -66,12 +111,37 @@ export function AddProductModal({
       setQuantity('1');
       setUnit('piece');
       setStorageLocation('refrigerator');
+      setExpirationType('unknown');
+      setPostExpirationPolicy('not_applicable');
+      setStorageCondition('refrigerator');
+      setStorageConditionTouched(false);
+      setPackageStatus('unknown');
+      setPackagingDamaged(false);
+      setColdChainBroken(false);
       setNotes('');
     }
     setError(null);
   }, [isOpen, editingProduct]);
 
   if (!isOpen) return null;
+
+  const handleExpirationTypeChange = (nextType: ExpirationType) => {
+    setExpirationType(nextType);
+    if (nextType === 'use_by') {
+      setPostExpirationPolicy('never');
+    } else if (nextType === 'best_before') {
+      setPostExpirationPolicy('check_before_consumption');
+    } else {
+      setPostExpirationPolicy('not_applicable');
+    }
+  };
+
+  const handleStorageLocationChange = (loc: StorageLocation) => {
+    setStorageLocation(loc);
+    if (!storageConditionTouched) {
+      setStorageCondition(inferStorageConditionFromLocation(loc));
+    }
+  };
 
   const handleImageSelect = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -105,6 +175,19 @@ export function AddProductModal({
       return;
     }
 
+    const effectivePolicy = resolvePostExpirationPolicy(
+      expirationType,
+      postExpirationPolicy
+    );
+
+    const canKeepExistingDdmReview =
+      Boolean(editingProduct?.ddmReviewedUsable) &&
+      expirationType === 'best_before' &&
+      effectivePolicy === 'check_before_consumption' &&
+      !packagingDamaged &&
+      !coldChainBroken &&
+      resolvePackageStatus(editingProduct!) === packageStatus;
+
     setSaving(true);
     try {
       await onSave(
@@ -117,6 +200,16 @@ export function AddProductModal({
           quantity: parsedQty,
           unit,
           storageLocation,
+          expirationType,
+          postExpirationPolicy: effectivePolicy,
+          storageCondition,
+          packageStatus,
+          packagingDamaged,
+          coldChainBroken,
+          ddmReviewedUsable: canKeepExistingDdmReview ? true : false,
+          ddmReviewedAt: canKeepExistingDdmReview
+            ? editingProduct?.ddmReviewedAt
+            : undefined,
           notes: notes.trim() || undefined,
         },
         editingProduct?.id
@@ -135,6 +228,13 @@ export function AddProductModal({
     { label: '+3 jours', value: addDaysToDateString(today, 3) },
     { label: '+7 jours', value: addDaysToDateString(today, 7) },
   ];
+
+  const availablePolicies: PostExpirationPolicy[] =
+    expirationType === 'use_by'
+      ? ['never']
+      : expirationType === 'best_before'
+        ? ['check_before_consumption', 'never']
+        : ['not_applicable', 'never'];
 
   return (
     <div
@@ -262,7 +362,7 @@ export function AddProductModal({
               htmlFor="product-expiry"
               className="block text-xs font-medium text-[#7A847D] mb-1.5"
             >
-              Date de péremption (DLC / DDM) *
+              Date indiquée (DLC / DDM) *
             </label>
             <input
               id="product-expiry"
@@ -290,6 +390,68 @@ export function AddProductModal({
             </div>
           </div>
 
+          {/* Expiration Type (DLC / DDM / Unknown) */}
+          <div className="space-y-2 rounded-2xl bg-[#F8F9F6] p-3.5 border border-[#202923]/8">
+            <span className="block text-xs font-semibold text-[#202923]">
+              Type de date sur l'emballage
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {EXPIRATION_TYPES.map((type) => {
+                const selected = expirationType === type;
+                return (
+                  <button
+                    key={type}
+                    type="button"
+                    onClick={() => handleExpirationTypeChange(type)}
+                    className={`min-h-[44px] rounded-xl px-2.5 py-2 text-xs font-medium border text-center transition-colors ${
+                      selected
+                        ? 'bg-white border-[#2E7D5B] text-[#202923] font-semibold shadow-xs'
+                        : 'bg-white/60 border-transparent text-[#7A847D] hover:text-[#202923]'
+                    }`}
+                  >
+                    {type === 'use_by'
+                      ? 'DLC (À consommer jusqu’au)'
+                      : type === 'best_before'
+                        ? 'DDM (De préférence avant)'
+                        : EXPIRATION_TYPE_LABELS.unknown}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[11px] text-[#7A847D] leading-relaxed">
+              {expirationType === 'use_by'
+                ? DLC_VS_DDM_EXPLANATION.dlcBody
+                : expirationType === 'best_before'
+                  ? DLC_VS_DDM_EXPLANATION.ddmBody
+                  : "En cas de doute, choisissez « Je ne sais pas » : par précaution, aucun dépassement ne sera considéré comme sûr."}
+            </p>
+
+            {/* Post-Expiration Policy */}
+            <div className="pt-1">
+              <label
+                htmlFor="post-expiration-policy"
+                className="block text-[11px] font-medium text-[#7A847D] mb-1"
+              >
+                Règle après la date indiquée
+              </label>
+              <select
+                id="post-expiration-policy"
+                value={resolvePostExpirationPolicy(expirationType, postExpirationPolicy)}
+                disabled={expirationType === 'use_by'}
+                onChange={(e) =>
+                  setPostExpirationPolicy(e.target.value as PostExpirationPolicy)
+                }
+                className="w-full min-h-[42px] rounded-xl border border-[#202923]/14 bg-white px-3 text-xs text-[#202923] disabled:bg-[#F8F9F6] disabled:text-[#7A847D] focus:border-[#2E7D5B] focus:outline-none"
+              >
+                {availablePolicies.map((pol) => (
+                  <option key={pol} value={pol}>
+                    {POST_EXPIRATION_POLICY_LABELS[pol]}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
           {/* Storage Location */}
           <div>
             <span className="block text-xs font-medium text-[#7A847D] mb-1.5">
@@ -303,7 +465,7 @@ export function AddProductModal({
                   <button
                     key={loc}
                     type="button"
-                    onClick={() => setStorageLocation(loc)}
+                    onClick={() => handleStorageLocationChange(loc)}
                     className={`min-h-[52px] flex flex-col items-center justify-center gap-1 rounded-xl px-2 py-2 text-xs font-medium transition-colors border ${
                       isSelected
                         ? 'bg-white text-[#202923] border-[#2E7D5B] shadow-xs font-semibold'
@@ -321,6 +483,94 @@ export function AddProductModal({
                 );
               })}
             </div>
+          </div>
+
+          {/* Storage Condition + Package Status */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label
+                htmlFor="storage-condition"
+                className="block text-xs font-medium text-[#7A847D] mb-1.5"
+              >
+                Condition de conservation
+              </label>
+              <select
+                id="storage-condition"
+                value={storageCondition}
+                onChange={(e) => {
+                  setStorageConditionTouched(true);
+                  setStorageCondition(e.target.value as StorageCondition);
+                }}
+                className="w-full min-h-[44px] rounded-xl border border-[#202923]/14 bg-white px-3 text-sm text-[#202923] focus:border-[#2E7D5B] focus:outline-none focus:ring-2 focus:ring-[#2E7D5B]/20"
+              >
+                {STORAGE_CONDITIONS.map((cond) => (
+                  <option key={cond} value={cond}>
+                    {STORAGE_CONDITION_LABELS[cond]}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="package-status"
+                className="block text-xs font-medium text-[#7A847D] mb-1.5"
+              >
+                État de l'emballage
+              </label>
+              <select
+                id="package-status"
+                value={packageStatus}
+                onChange={(e) => setPackageStatus(e.target.value as PackageStatus)}
+                className="w-full min-h-[44px] rounded-xl border border-[#202923]/14 bg-white px-3 text-sm text-[#202923] focus:border-[#2E7D5B] focus:outline-none focus:ring-2 focus:ring-[#2E7D5B]/20"
+              >
+                {PACKAGE_STATUSES.map((st) => (
+                  <option key={st} value={st}>
+                    {PACKAGE_STATUS_LABELS[st]}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {packageStatus === 'opened' && (
+            <p className="text-[11px] text-[#7A847D] rounded-xl bg-[#F8F9F6] px-3 py-2 border border-[#202923]/8">
+              L'ouverture d'un emballage ne prolonge jamais sa durée de consommation sûre.
+            </p>
+          )}
+
+          {/* Safety Integrity Flags */}
+          <div className="space-y-2 rounded-2xl border border-[#202923]/10 p-3.5">
+            <span className="block text-xs font-semibold text-[#202923]">
+              Vérification de sécurité (optionnel)
+            </span>
+            <label className="flex items-center gap-2.5 text-xs text-[#202923] cursor-pointer min-h-[36px]">
+              <input
+                type="checkbox"
+                checked={packagingDamaged}
+                onChange={(e) => setPackagingDamaged(e.target.checked)}
+                className="h-4 w-4 accent-[#C53030] rounded"
+              />
+              Emballage abîmé, gonflé ou qui fuit
+            </label>
+            <label className="flex items-center gap-2.5 text-xs text-[#202923] cursor-pointer min-h-[36px]">
+              <input
+                type="checkbox"
+                checked={coldChainBroken}
+                onChange={(e) => setColdChainBroken(e.target.checked)}
+                className="h-4 w-4 accent-[#C53030] rounded"
+              />
+              Rupture de la chaîne du froid constatée
+            </label>
+
+            {(packagingDamaged || coldChainBroken) && (
+              <div className="flex items-start gap-2 rounded-xl bg-[#FDECEC] border border-[#E45C5C]/30 px-3 py-2.5 text-xs text-[#C53030]">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  Alerte sécurité : en cas d'emballage abîmé, gonflé, qui fuit ou de rupture de la chaîne du froid, il est recommandé de jeter ce produit par précaution.
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Category + Quantity/Unit */}

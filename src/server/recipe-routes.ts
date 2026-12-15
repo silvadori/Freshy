@@ -1,0 +1,350 @@
+import type { Express, NextFunction, RequestHandler, Response } from 'express';
+import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
+import type { Product } from '../types/freshy.ts';
+import {
+  createRateLimitMiddleware,
+  defaultAiRateLimiter,
+  type SlidingWindowRateLimiter,
+} from './rate-limiter.ts';
+import {
+  suggestIngredientSubstitutions,
+  suggestRecipesFromInventory,
+} from './recipes.ts';
+
+const VALID_CATEGORIES = new Set([
+  'dairy',
+  'fruits',
+  'vegetables',
+  'meat',
+  'seafood',
+  'bakery',
+  'beverages',
+  'canned',
+  'frozen',
+  'pantry_dry',
+  'other',
+]);
+
+const VALID_UNITS = new Set(['piece', 'kg', 'g', 'L', 'ml', 'package']);
+const VALID_STORAGE = new Set(['refrigerator', 'freezer', 'pantry']);
+const VALID_EXPIRATION_TYPES = new Set(['use_by', 'best_before', 'unknown']);
+const VALID_POST_EXPIRATION_POLICIES = new Set([
+  'never',
+  'check_before_consumption',
+  'not_applicable',
+]);
+const VALID_STORAGE_CONDITIONS = new Set([
+  'refrigerator',
+  'freezer',
+  'room_temperature',
+  'unknown',
+]);
+const VALID_PACKAGE_STATUSES = new Set(['unopened', 'opened', 'unknown']);
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+export interface PayloadValidationResult<T> {
+  ok: boolean;
+  error?: string;
+  data?: T;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function sanitizeValidatedProducts(
+  rawProducts: unknown,
+  authenticatedUid: string
+): PayloadValidationResult<Product[]> {
+  if (!Array.isArray(rawProducts)) {
+    return { ok: false, error: 'Le champ "products" doit être un tableau.' };
+  }
+  if (rawProducts.length > 150) {
+    return { ok: false, error: 'Trop de produits envoyés (maximum 150).' };
+  }
+
+  const sanitized: Product[] = [];
+  for (let i = 0; i < rawProducts.length; i++) {
+    const item = rawProducts[i];
+    if (!isPlainObject(item)) {
+      return { ok: false, error: `Produit invalide à l'index ${i}.` };
+    }
+    if (typeof item.id !== 'string' || !item.id.trim() || item.id.length > 128) {
+      return { ok: false, error: `Identifiant de produit invalide à l'index ${i}.` };
+    }
+    if (typeof item.name !== 'string' || !item.name.trim() || item.name.length > 120) {
+      return { ok: false, error: `Nom de produit invalide à l'index ${i}.` };
+    }
+    if (
+      typeof item.expirationDate !== 'string' ||
+      !DATE_PATTERN.test(item.expirationDate)
+    ) {
+      return { ok: false, error: `Date de péremption invalide à l'index ${i}.` };
+    }
+    const quantity = Number(item.quantity);
+    if (!Number.isFinite(quantity) || quantity <= 0 || quantity > 100000) {
+      return { ok: false, error: `Quantité invalide à l'index ${i}.` };
+    }
+
+    const categoryId =
+      typeof item.categoryId === 'string' && VALID_CATEGORIES.has(item.categoryId)
+        ? (item.categoryId as Product['categoryId'])
+        : 'other';
+
+    const unit =
+      typeof item.unit === 'string' && VALID_UNITS.has(item.unit)
+        ? (item.unit as Product['unit'])
+        : 'piece';
+
+    const storageLocation =
+      typeof item.storageLocation === 'string' && VALID_STORAGE.has(item.storageLocation)
+        ? (item.storageLocation as Product['storageLocation'])
+        : 'refrigerator';
+
+    const status =
+      item.status === 'consumed' || item.status === 'discarded' ? item.status : 'active';
+
+    const expirationType =
+      typeof item.expirationType === 'string' &&
+      VALID_EXPIRATION_TYPES.has(item.expirationType)
+        ? (item.expirationType as Product['expirationType'])
+        : undefined;
+
+    const postExpirationPolicy =
+      typeof item.postExpirationPolicy === 'string' &&
+      VALID_POST_EXPIRATION_POLICIES.has(item.postExpirationPolicy)
+        ? (item.postExpirationPolicy as Product['postExpirationPolicy'])
+        : undefined;
+
+    const storageCondition =
+      typeof item.storageCondition === 'string' &&
+      VALID_STORAGE_CONDITIONS.has(item.storageCondition)
+        ? (item.storageCondition as Product['storageCondition'])
+        : undefined;
+
+    const packageStatus =
+      typeof item.packageStatus === 'string' &&
+      VALID_PACKAGE_STATUSES.has(item.packageStatus)
+        ? (item.packageStatus as Product['packageStatus'])
+        : undefined;
+
+    // Always bind userId to the verified authenticated user
+    sanitized.push({
+      id: item.id.trim(),
+      userId: authenticatedUid,
+      name: item.name.trim(),
+      categoryId,
+      expirationDate: item.expirationDate,
+      purchaseDate:
+        typeof item.purchaseDate === 'string' && DATE_PATTERN.test(item.purchaseDate)
+          ? item.purchaseDate
+          : item.expirationDate,
+      quantity,
+      unit,
+      storageLocation,
+      ...(expirationType ? { expirationType } : {}),
+      ...(postExpirationPolicy ? { postExpirationPolicy } : {}),
+      ...(storageCondition ? { storageCondition } : {}),
+      ...(packageStatus ? { packageStatus } : {}),
+      ...(typeof item.packagingDamaged === 'boolean'
+        ? { packagingDamaged: item.packagingDamaged }
+        : {}),
+      ...(typeof item.coldChainBroken === 'boolean'
+        ? { coldChainBroken: item.coldChainBroken }
+        : {}),
+      ...(typeof item.ddmReviewedUsable === 'boolean'
+        ? { ddmReviewedUsable: item.ddmReviewedUsable }
+        : {}),
+      ...(typeof item.ddmReviewedAt === 'string' && item.ddmReviewedAt.trim()
+        ? { ddmReviewedAt: item.ddmReviewedAt.trim().slice(0, 64) }
+        : {}),
+      status,
+      createdAt:
+        typeof item.createdAt === 'string' ? item.createdAt.slice(0, 64) : new Date().toISOString(),
+      updatedAt:
+        typeof item.updatedAt === 'string' ? item.updatedAt.slice(0, 64) : new Date().toISOString(),
+    });
+  }
+
+  return { ok: true, data: sanitized };
+}
+
+export function validateSuggestPayload(
+  body: unknown,
+  authenticatedUid: string
+): PayloadValidationResult<{
+  products: Product[];
+  preferences?: Record<string, unknown>;
+  excludeTitles: string[];
+  todayDateStr?: string;
+}> {
+  if (!isPlainObject(body)) {
+    return { ok: false, error: 'Corps de requête JSON invalide.' };
+  }
+
+  const productsRes = sanitizeValidatedProducts(body.products, authenticatedUid);
+  if (!productsRes.ok || !productsRes.data) {
+    return { ok: false, error: productsRes.error };
+  }
+
+  if (body.products && productsRes.data.length === 0) {
+    return { ok: false, error: 'Au moins un produit actif est requis.' };
+  }
+
+  if (body.preferences !== undefined && !isPlainObject(body.preferences)) {
+    return { ok: false, error: 'Le champ "preferences" doit être un objet.' };
+  }
+
+  let excludeTitles: string[] = [];
+  if (body.excludeTitles !== undefined) {
+    if (!Array.isArray(body.excludeTitles)) {
+      return { ok: false, error: 'Le champ "excludeTitles" doit être un tableau.' };
+    }
+    excludeTitles = body.excludeTitles
+      .filter((t): t is string => typeof t === 'string')
+      .map((t) => t.trim().slice(0, 120))
+      .filter(Boolean)
+      .slice(0, 20);
+  }
+
+  let todayDateStr: string | undefined;
+  if (body.todayDateStr !== undefined) {
+    if (typeof body.todayDateStr !== 'string' || !DATE_PATTERN.test(body.todayDateStr)) {
+      return { ok: false, error: 'Format de date "todayDateStr" invalide.' };
+    }
+    todayDateStr = body.todayDateStr;
+  }
+
+  return {
+    ok: true,
+    data: {
+      products: productsRes.data,
+      preferences: body.preferences as Record<string, unknown> | undefined,
+      excludeTitles,
+      todayDateStr,
+    },
+  };
+}
+
+export function validateSubstitutePayload(
+  body: unknown,
+  authenticatedUid: string
+): PayloadValidationResult<{
+  recipeTitle: string;
+  ingredientName: string;
+  products: Product[];
+  preferences?: Record<string, unknown>;
+}> {
+  if (!isPlainObject(body)) {
+    return { ok: false, error: 'Corps de requête JSON invalide.' };
+  }
+
+  const ingredientName =
+    typeof body.ingredientName === 'string' ? body.ingredientName.trim() : '';
+  if (!ingredientName || ingredientName.length > 80) {
+    return { ok: false, error: "Nom d'ingrédient invalide ou manquant." };
+  }
+
+  const recipeTitle =
+    typeof body.recipeTitle === 'string' && body.recipeTitle.trim()
+      ? body.recipeTitle.trim().slice(0, 120)
+      : '';
+  if (!recipeTitle) {
+    return { ok: false, error: 'Titre de recette invalide ou manquant.' };
+  }
+
+  const productsInput = body.products === undefined ? [] : body.products;
+  const productsRes = sanitizeValidatedProducts(productsInput, authenticatedUid);
+  if (!productsRes.ok || !productsRes.data) {
+    return { ok: false, error: productsRes.error };
+  }
+
+  if (body.preferences !== undefined && !isPlainObject(body.preferences)) {
+    return { ok: false, error: 'Le champ "preferences" doit être un objet.' };
+  }
+
+  return {
+    ok: true,
+    data: {
+      recipeTitle,
+      ingredientName,
+      products: productsRes.data,
+      preferences: body.preferences as Record<string, unknown> | undefined,
+    },
+  };
+}
+
+export interface RecipeRoutesDependencies {
+  authMiddleware?: RequestHandler;
+  rateLimiter?: SlidingWindowRateLimiter;
+  suggestFn?: typeof suggestRecipesFromInventory;
+  substituteFn?: typeof suggestIngredientSubstitutions;
+}
+
+export function registerRecipeRoutes(
+  app: Express,
+  deps: RecipeRoutesDependencies = {}
+): void {
+  const authMiddleware: RequestHandler =
+    deps.authMiddleware ??
+    ((req, res, next: NextFunction) => requireAuth(req as AuthRequest, res, next));
+  const rateLimitMiddleware = createRateLimitMiddleware(
+    deps.rateLimiter ?? defaultAiRateLimiter
+  );
+  const suggestFn = deps.suggestFn ?? suggestRecipesFromInventory;
+  const substituteFn = deps.substituteFn ?? suggestIngredientSubstitutions;
+
+  app.post(
+    '/api/recipes/suggest',
+    authMiddleware,
+    rateLimitMiddleware,
+    async (req: AuthRequest, res: Response) => {
+      const uid = req.user?.uid;
+      if (!uid) {
+        res.status(401).json({ error: 'Non autorisé.' });
+        return;
+      }
+
+      const validation = validateSuggestPayload(req.body, uid);
+      if (!validation.ok || !validation.data) {
+        res.status(400).json({ error: validation.error || 'Requête invalide.' });
+        return;
+      }
+
+      try {
+        const result = await suggestFn(validation.data);
+        res.json(result);
+      } catch (err) {
+        console.error('Recipe suggestion error:', err);
+        res.status(500).json({ error: 'Impossible de générer des recettes pour le moment.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/recipes/substitute',
+    authMiddleware,
+    rateLimitMiddleware,
+    async (req: AuthRequest, res: Response) => {
+      const uid = req.user?.uid;
+      if (!uid) {
+        res.status(401).json({ error: 'Non autorisé.' });
+        return;
+      }
+
+      const validation = validateSubstitutePayload(req.body, uid);
+      if (!validation.ok || !validation.data) {
+        res.status(400).json({ error: validation.error || 'Requête invalide.' });
+        return;
+      }
+
+      try {
+        const result = await substituteFn(validation.data);
+        res.json(result);
+      } catch (err) {
+        console.error('Recipe substitution error:', err);
+        res.status(500).json({ error: 'Impossible de trouver un remplacement pour le moment.' });
+      }
+    }
+  );
+}

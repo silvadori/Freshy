@@ -4,7 +4,11 @@ import type {
   Product,
   UserPreferences,
 } from '../types/freshy.ts';
-import { calculateDaysRemaining, getTodayDateString } from './expiration.ts';
+import {
+  calculateDaysRemaining,
+  getTodayDateString,
+  resolveExpirationType,
+} from './expiration.ts';
 
 export function buildNotificationMessage(
   productName: string,
@@ -26,10 +30,20 @@ export function buildNotificationMessage(
         title: "Freshy — À consommer aujourd'hui",
         body: `${productName} arrive à expiration aujourd'hui !`,
       };
+    case 'expired_dlc':
+      return {
+        title: 'Freshy — DLC dépassée',
+        body: `DLC dépassée pour ${productName}. Ne consommez pas ce produit après la date limite.`,
+      };
+    case 'expired_ddm':
+      return {
+        title: 'Freshy — DDM dépassée',
+        body: `DDM dépassée pour ${productName}. Vérifiez l'emballage et la conservation (sans goûter pour tester).`,
+      };
     case 'expired':
       return {
-        title: 'Freshy — Produit expiré',
-        body: `${productName} a dépassé sa date de péremption.`,
+        title: 'Freshy — Date dépassée',
+        body: `La date indiquée pour ${productName} est dépassée. Type non précisé : ne supposez pas qu'il est sûr.`,
       };
   }
 }
@@ -58,16 +72,30 @@ export const DEFAULT_USER_PREFERENCES: Omit<UserPreferences, 'userId' | 'updated
 
 export function mapDaysToNotificationType(
   daysRemaining: number,
-  prefs: NotificationPreferenceFlags
+  prefs: NotificationPreferenceFlags,
+  product?: Pick<Product, 'expirationType'>
 ): NotificationType | null {
   if (daysRemaining === 3 && prefs.notifyJ3) return 'J-3';
   if (daysRemaining === 1 && prefs.notifyJ1) return 'J-1';
   if (daysRemaining === 0 && prefs.notifyJ0) return 'J-0';
+  if (daysRemaining < 0) {
+    const expType = product ? resolveExpirationType(product) : 'unknown';
+    if (expType === 'use_by') return 'expired_dlc';
+    if (expType === 'best_before') return 'expired_ddm';
+    return 'expired';
+  }
   return null;
 }
 
+function isPostExpiryNotificationType(type: NotificationType): boolean {
+  return type === 'expired' || type === 'expired_dlc' || type === 'expired_ddm';
+}
+
 export function computeDueNotifications(
-  products: Pick<Product, 'id' | 'userId' | 'name' | 'expirationDate' | 'status'>[],
+  products: Pick<
+    Product,
+    'id' | 'userId' | 'name' | 'expirationDate' | 'status' | 'expirationType'
+  >[],
   existingNotifications: Pick<
     AppNotification,
     'productId' | 'notificationType' | 'scheduledFor'
@@ -79,6 +107,11 @@ export function computeDueNotifications(
     existingNotifications.map((n) =>
       createNotificationDedupeKey(n.productId, n.notificationType, n.scheduledFor)
     )
+  );
+  const existingPostExpiryKeys = new Set(
+    existingNotifications
+      .filter((n) => isPostExpiryNotificationType(n.notificationType))
+      .map((n) => `${n.productId}__${n.notificationType}`)
   );
 
   const due: AppNotification[] = [];
@@ -94,15 +127,23 @@ export function computeDueNotifications(
       continue;
     }
 
-    const type = mapDaysToNotificationType(daysRemaining, prefs);
+    const type = mapDaysToNotificationType(daysRemaining, prefs, product);
     if (!type) continue;
 
-    const dedupeKey = createNotificationDedupeKey(product.id, type, todayStr);
-    if (existingKeys.has(dedupeKey)) {
-      continue;
+    if (isPostExpiryNotificationType(type)) {
+      const postKey = `${product.id}__${type}`;
+      if (existingPostExpiryKeys.has(postKey)) {
+        continue;
+      }
+      existingPostExpiryKeys.add(postKey);
+    } else {
+      const dedupeKey = createNotificationDedupeKey(product.id, type, todayStr);
+      if (existingKeys.has(dedupeKey)) {
+        continue;
+      }
+      existingKeys.add(dedupeKey);
     }
 
-    existingKeys.add(dedupeKey);
     const { title, body } = buildNotificationMessage(product.name, type);
 
     due.push({

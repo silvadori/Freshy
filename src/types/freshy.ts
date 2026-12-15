@@ -19,7 +19,28 @@ export type ProductStatus = 'active' | 'consumed' | 'discarded';
 
 export type ExpirationStatus = 'expired' | 'today' | 'tomorrow' | 'soon' | 'fresh';
 
-export type NotificationType = 'J-3' | 'J-1' | 'J-0' | 'expired';
+export type ExpirationType = 'use_by' | 'best_before' | 'unknown';
+
+export type PostExpirationPolicy =
+  | 'never'
+  | 'check_before_consumption'
+  | 'not_applicable';
+
+export type StorageCondition =
+  | 'refrigerator'
+  | 'freezer'
+  | 'room_temperature'
+  | 'unknown';
+
+export type PackageStatus = 'unopened' | 'opened' | 'unknown';
+
+export type NotificationType =
+  | 'J-3'
+  | 'J-1'
+  | 'J-0'
+  | 'expired'
+  | 'expired_dlc'
+  | 'expired_ddm';
 
 export type NotificationStatus = 'pending' | 'sent' | 'read';
 
@@ -42,6 +63,14 @@ export interface Product {
   quantity: number;
   unit: ProductUnit;
   storageLocation: StorageLocation;
+  expirationType?: ExpirationType;
+  postExpirationPolicy?: PostExpirationPolicy;
+  storageCondition?: StorageCondition;
+  packageStatus?: PackageStatus;
+  packagingDamaged?: boolean;
+  coldChainBroken?: boolean;
+  ddmReviewedUsable?: boolean;
+  ddmReviewedAt?: string; // ISO string
   notes?: string;
   status: ProductStatus;
   createdAt: string; // ISO string

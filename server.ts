@@ -16,10 +16,7 @@ import {
   upsertUserSubscription,
   type SyncedProductEntry,
 } from './src/server/scheduler.ts';
-import {
-  suggestIngredientSubstitutions,
-  suggestRecipesFromInventory,
-} from './src/server/recipes.ts';
+import { registerRecipeRoutes } from './src/server/recipe-routes.ts';
 
 dotenv.config();
 
@@ -30,34 +27,6 @@ function timingSafeCompare(a: string, b: string): boolean {
   const bufB = Buffer.from(b);
   if (bufA.length !== bufB.length) return false;
   return crypto.timingSafeEqual(bufA, bufB);
-}
-
-function sanitizeIncomingProducts(raw: unknown) {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .slice(0, 150)
-    .filter(
-      (p: any) =>
-        p &&
-        typeof p.id === 'string' &&
-        typeof p.name === 'string' &&
-        typeof p.expirationDate === 'string' &&
-        /^\d{4}-\d{2}-\d{2}$/.test(p.expirationDate)
-    )
-    .map((p: any) => ({
-      id: String(p.id).slice(0, 128),
-      userId: typeof p.userId === 'string' ? p.userId.slice(0, 128) : 'client',
-      name: String(p.name).slice(0, 120),
-      categoryId: typeof p.categoryId === 'string' ? p.categoryId : 'other',
-      expirationDate: String(p.expirationDate),
-      purchaseDate: typeof p.purchaseDate === 'string' ? p.purchaseDate : String(p.expirationDate),
-      quantity: Number(p.quantity) > 0 ? Number(p.quantity) : 1,
-      unit: typeof p.unit === 'string' ? p.unit : 'piece',
-      storageLocation: typeof p.storageLocation === 'string' ? p.storageLocation : 'refrigerator',
-      status: p.status === 'consumed' || p.status === 'discarded' ? p.status : 'active',
-      createdAt: typeof p.createdAt === 'string' ? p.createdAt : new Date().toISOString(),
-      updatedAt: typeof p.updatedAt === 'string' ? p.updatedAt : new Date().toISOString(),
-    }));
 }
 
 async function startServer() {
@@ -137,6 +106,11 @@ async function startServer() {
         id: String(p.id).slice(0, 128),
         name: String(p.name).slice(0, 120),
         expirationDate: String(p.expirationDate),
+        ...(p.expirationType === 'use_by' ||
+        p.expirationType === 'best_before' ||
+        p.expirationType === 'unknown'
+          ? { expirationType: p.expirationType }
+          : {}),
         status: p.status === 'consumed' || p.status === 'discarded' ? p.status : 'active',
       }));
 
@@ -155,56 +129,8 @@ async function startServer() {
     res.json({ synced: cleanProducts.length });
   });
 
-  // Smart recipe suggestions prioritizing expiring active inventory
-  app.post('/api/recipes/suggest', async (req, res) => {
-    try {
-      const products = sanitizeIncomingProducts(req.body?.products) as any;
-      const excludeTitles = Array.isArray(req.body?.excludeTitles)
-        ? req.body.excludeTitles.filter((t: unknown): t is string => typeof t === 'string')
-        : [];
-      const todayDateStr =
-        typeof req.body?.todayDateStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.todayDateStr)
-          ? req.body.todayDateStr
-          : undefined;
-
-      const result = await suggestRecipesFromInventory({
-        products,
-        preferences: req.body?.preferences,
-        excludeTitles,
-        todayDateStr,
-      });
-      res.json(result);
-    } catch (err) {
-      console.error('Recipe suggestion error:', err);
-      res.status(500).json({ error: 'Impossible de générer des recettes pour le moment.' });
-    }
-  });
-
-  // Smart ingredient substitution suggestions
-  app.post('/api/recipes/substitute', async (req, res) => {
-    try {
-      const ingredientName =
-        typeof req.body?.ingredientName === 'string' ? req.body.ingredientName.trim() : '';
-      if (!ingredientName) {
-        res.status(400).json({ error: "Nom d'ingrédient manquant." });
-        return;
-      }
-      const recipeTitle =
-        typeof req.body?.recipeTitle === 'string' ? req.body.recipeTitle.trim() : 'Recette';
-      const products = sanitizeIncomingProducts(req.body?.products) as any;
-
-      const result = await suggestIngredientSubstitutions({
-        recipeTitle,
-        ingredientName,
-        products,
-        preferences: req.body?.preferences,
-      });
-      res.json(result);
-    } catch (err) {
-      console.error('Recipe substitution error:', err);
-      res.status(500).json({ error: 'Impossible de trouver un remplacement pour le moment.' });
-    }
-  });
+  // Protected AI recipe suggestion & substitution endpoints (requireAuth + rate limit + strict payload validation)
+  registerRecipeRoutes(app);
 
   // External cron trigger (protected via CRON_SECRET header)
   app.post('/api/cron/check-expirations', async (req, res) => {

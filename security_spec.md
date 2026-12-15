@@ -1,11 +1,11 @@
 # Freshy Security Specification (Phase 0 TDD)
 
 ## 1. Data Invariants
-1. Every `products`, `notifications`, `userPreferences`, and `pushSubscriptions` document belongs to a single verified user (`userId == request.auth.uid` and `request.auth.token.email_verified == true`).
+1. Every `products`, `notifications`, `userPreferences`, `pushSubscriptions`, and `userRecipeProfiles` document belongs to a single verified user (`userId == request.auth.uid` and `request.auth.token.email_verified == true`).
 2. `userId` and `createdAt` are immutable once created (`incoming().userId == existing().userId` and `incoming().createdAt == existing().createdAt`).
 3. Server timestamps (`request.time`) are strictly enforced on `createdAt` (create) and `updatedAt` / `sentAt` (create/update).
 4. All document IDs match `^[a-zA-Z0-9_\-]+$` and are bounded to 128 characters.
-5. `products.imageUrl` is strictly bounded (`<= 300000` characters) to prevent document exhaustion.
+5. `products.imageUrl` is strictly bounded (`<= 300000` characters), and `userRecipeProfiles` lists are bounded (`allergies <= 15`, `pantryStaples <= 20`, `favorites <= 30`) to prevent document exhaustion.
 6. Every `allow list` query rule enforces `resource.data.userId == request.auth.uid` so unauthorized scraping fails even if client filters are bypassed.
 
 ## 2. Adversarial Payloads ("Dirty Dozen")
