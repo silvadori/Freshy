@@ -247,11 +247,25 @@ function FreshyAppShell() {
     async (
       nextProducts: Product[],
       nextPrefs: RecipePreferences,
-      excludeTitles: string[] = []
+      excludeTitles: string[] = [],
+      forceRefresh = false
     ) => {
       setRecipesLoading(true);
+      // Affichage immédiat : recettes locales pendant que le chef IA répond,
+      // jamais d'écran bloqué sur des squelettes.
+      setRecipes((prev) => {
+        if (prev.length > 0 && !forceRefresh) return prev;
+        const prioritized = prioritizeActiveIngredients(nextProducts, {
+          includeExpired: nextPrefs.includeExpired,
+        });
+        return prioritized.length > 0
+          ? generateFallbackRecipes(prioritized, nextPrefs)
+          : prev;
+      });
       try {
-        const res = await fetchRecipeSuggestions(nextProducts, nextPrefs, excludeTitles);
+        const res = await fetchRecipeSuggestions(nextProducts, nextPrefs, excludeTitles, {
+          forceRefresh,
+        });
         setRecipes(res.recipes);
         setRecipeSource(res.source);
         setRecipeInfoMessage(res.message);
@@ -465,7 +479,7 @@ function FreshyAppShell() {
       console.warn('Failed to sync recipe preferences to cloud:', err);
     });
     if (regenerate) {
-      void loadCookSuggestions(products, next);
+      void loadCookSuggestions(products, next, [], true);
     }
   };
 
@@ -777,7 +791,8 @@ function FreshyAppShell() {
                 void loadCookSuggestions(
                   products,
                   recipePrefs,
-                  recipes.map((r) => r.title)
+                  recipes.map((r) => r.title),
+                  true
                 )
               }
               onSelectRecipe={(rec) => setSelectedRecipe(rec)}

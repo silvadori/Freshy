@@ -601,9 +601,14 @@ export function CookTodayView({
           </button>
         </div>
 
-        {infoMessage && (
+        {loading && activeTab === 'suggestions' && recipes.length > 0 ? (
+          <p className="text-xs text-[#2E7D5B] flex items-center gap-1.5" role="status">
+            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+            Le chef IA prépare vos recettes, voici déjà des idées de votre stock.
+          </p>
+        ) : infoMessage ? (
           <p className="text-xs text-[#7A847D]">{infoMessage}</p>
-        )}
+        ) : null}
       </div>
 
       {/* Main Content States */}
@@ -639,7 +644,7 @@ export function CookTodayView({
             </button>
           </div>
         </section>
-      ) : loading && activeTab === 'suggestions' ? (
+      ) : loading && activeTab === 'suggestions' && recipes.length === 0 ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 animate-pulse">
           {Array.from({ length: 3 }).map((_, idx) => (
             <div

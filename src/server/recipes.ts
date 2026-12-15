@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type {
   PrioritizedIngredient,
   Product,
@@ -20,7 +20,24 @@ import {
   type RawRecipeCandidate,
 } from '../lib/recipes-engine.js';
 
-const GEMINI_MODEL = 'gemini-4-hydrogen';
+// Modèle rapide : gemini-4-hydrogen réfléchissait au niveau « high » par
+// défaut, principale cause de lenteur. Flash-Lite + réflexion minimale
+// suffit pour des recettes structurées et validées ensuite côté serveur.
+const GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const GEMINI_TIMEOUT_MS = 20_000;
+const RECIPE_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const recipeCache = new Map<string, { savedAt: number; result: SuggestRecipesResult }>();
+
+function recipeCacheKey(parts: unknown): string {
+  const text = JSON.stringify(parts);
+  let hash = 5381;
+  for (let i = 0; i < text.length; i++) hash = ((hash << 5) + hash + text.charCodeAt(i)) >>> 0;
+  return `r${hash.toString(36)}-${text.length}`;
+}
+
+export function resetRecipeCacheForTests(): void {
+  recipeCache.clear();
+}
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -218,7 +235,7 @@ export async function suggestRecipesFromInventory(input: {
     };
   }
 
-  const inventoryPromptList = prioritized.slice(0, 45).map((item) => {
+  const inventoryPromptList = prioritized.slice(0, 30).map((item) => {
     const safety = assessProductSafety(item.product, todayDateStr);
     return {
       name: item.product.name,
@@ -241,7 +258,7 @@ export async function suggestRecipesFromInventory(input: {
   const systemInstruction = [
     'Tu es un chef cuisinier anti-gaspillage expert pour Freshy.',
     'Réponds STRICTEMENT en français avec un objet JSON conforme au schéma fourni.',
-    'Propose entre 3 et 5 recettes réalistes, savoureuses et faisables à la maison.',
+    'Propose exactement 3 recettes réalistes, savoureuses et faisables à la maison, descriptions courtes et étapes concises.',
     'RÈGLE CRITIQUE 1 : Priorise au maximum les ingrédients dont daysRemaining <= 3 (aujourd’hui, demain, ou sous 3 jours).',
     'RÈGLE CRITIQUE 2 : Dans availableIngredients, n’inscris QUE des ingrédients présents dans inventaire_actif_trie (ou explicitement déclarés dans pantryStaples). Tout autre ingrédient (sel, huile, épices non déclarés, accompagnements) DOIT aller dans missingIngredients.',
     'RÈGLE CRITIQUE 3 : Respecte ABSOLUMENT les allergies et intolérances : n’inclus aucun allergène déclaré ni dérivé dans aucune recette.',
@@ -254,7 +271,7 @@ export async function suggestRecipesFromInventory(input: {
   ].join('\n');
 
   const userPrompt = JSON.stringify({
-    objectif: 'Proposer 3 à 5 recettes maximisant la consommation des ingrédients proches de leur date limite.',
+    objectif: 'Proposer exactement 3 recettes maximisant la consommation des ingrédients proches de leur date limite.',
     inventaire_actif_trie: inventoryPromptList,
     preferences: {
       cuisine: prefs.cuisine === 'all' ? 'Libre (Marocaine, Méditerranéenne ou Internationale)' : prefs.cuisine,
@@ -268,7 +285,14 @@ export async function suggestRecipesFromInventory(input: {
     recettes_a_eviter_pour_varier: excludeTitles,
   });
 
+  const cacheKey = recipeCacheKey({ inventoryPromptList, prefs, excludeTitles, todayDateStr });
+  const cached = recipeCache.get(cacheKey);
+  if (cached && Date.now() - cached.savedAt < RECIPE_CACHE_TTL_MS) {
+    return cached.result;
+  }
+
   try {
+    const startedAt = Date.now();
     const response = await ai.models.generateContent({
       model: GEMINI_MODEL,
       contents: userPrompt,
@@ -276,8 +300,12 @@ export async function suggestRecipesFromInventory(input: {
         systemInstruction,
         responseMimeType: 'application/json',
         responseSchema: RECIPE_RESPONSE_SCHEMA,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        maxOutputTokens: 4096,
+        abortSignal: AbortSignal.timeout(GEMINI_TIMEOUT_MS),
       },
     });
+    console.info(`Gemini recipes ${GEMINI_MODEL} ${Date.now() - startedAt}ms`);
 
     const rawText = response.text;
     if (!rawText) {
@@ -299,11 +327,14 @@ export async function suggestRecipesFromInventory(input: {
       };
     }
 
-    return {
-      recipes: validated,
+    const result: SuggestRecipesResult = {
+      recipes: validated.slice(0, 3),
       prioritizedIngredients: prioritized,
       source: 'ai',
     };
+    if (recipeCache.size >= 50) recipeCache.delete(recipeCache.keys().next().value as string);
+    recipeCache.set(cacheKey, { savedAt: Date.now(), result });
+    return result;
   } catch (err) {
     console.warn('Gemini recipe generation fallback triggered:', err);
     return {
@@ -357,6 +388,9 @@ export async function suggestIngredientSubstitutions(input: {
             'Propose 3 remplacements culinaires réalistes en français (en privilégiant les produits déjà disponibles dans inventaire_disponible si compatibles). Respecte strictement allergies_a_exclure. Ne propose jamais de produit périmé, abîmé, ou de goûter pour vérifier.',
           responseMimeType: 'application/json',
           responseSchema: SUBSTITUTION_RESPONSE_SCHEMA,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          maxOutputTokens: 1024,
+          abortSignal: AbortSignal.timeout(GEMINI_TIMEOUT_MS),
         },
       });
 
