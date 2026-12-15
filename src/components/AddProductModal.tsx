@@ -1,5 +1,23 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { AlertTriangle, Camera, ImagePlus, Trash2, X } from 'lucide-react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react';
+import {
+  AlertTriangle,
+  CalendarSearch,
+  Camera,
+  ImagePlus,
+  Loader2,
+  ScanBarcode,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type {
   CategoryId,
   ExpirationType,
@@ -30,6 +48,11 @@ import {
 } from '../lib/expiration.ts';
 import { compressProductImage } from '../lib/image-utils.ts';
 import { STORAGE_THEME, StorageIcon } from './StorageIcon.tsx';
+import type { CameraScannerMode } from './CameraScanner.tsx';
+
+const CameraScanner = lazy(() =>
+  import('./CameraScanner.tsx').then((module) => ({ default: module.CameraScanner }))
+);
 
 interface AddProductModalProps {
   isOpen: boolean;
@@ -75,6 +98,10 @@ export function AddProductModal({
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [scannerMode, setScannerMode] = useState<CameraScannerMode | null>(null);
+  const [scanMessage, setScanMessage] = useState<string | null>(null);
+  const [scanBusy, setScanBusy] = useState<string | null>(null);
+  const [scannedBarcode, setScannedBarcode] = useState('');
 
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
@@ -123,6 +150,10 @@ export function AddProductModal({
       setNotes('');
     }
     setError(null);
+    setScannerMode(null);
+    setScanMessage(null);
+    setScanBusy(null);
+    setScannedBarcode('');
   }, [isOpen, editingProduct]);
 
   if (!isOpen) return null;
@@ -158,6 +189,92 @@ export function AddProductModal({
       e.target.value = '';
     }
   };
+
+
+  const lookupBarcode = useCallback(
+    async (code: string) => {
+      setScannedBarcode(code);
+      setScanBusy('Recherche du produit dans Open Food Facts...');
+      setScanMessage(null);
+      try {
+        const { fetchOpenFoodFactsProduct } = await import('../lib/open-food-facts.ts');
+        const info = await fetchOpenFoodFactsProduct(code);
+        if (!info || !info.name) {
+          setScanMessage(
+            `Code ${code} lu, mais ce produit est inconnu dans Open Food Facts. Complétez le nom et la catégorie à la main, le code est conservé ci-dessus.`
+          );
+          return;
+        }
+        const displayName =
+          info.brand && !info.name.toLowerCase().includes(info.brand.toLowerCase())
+            ? `${info.name} ${info.brand}`
+            : info.name;
+        setName(displayName.slice(0, 120));
+        setCategoryId(info.categoryId);
+        if (info.imageUrl) setImageUrl(info.imageUrl);
+        setScanMessage(
+          `Produit trouvé : ${displayName}${info.quantity ? ` (${info.quantity})` : ''}. Vérifiez les informations, puis lisez ou saisissez la date de péremption.`
+        );
+      } catch (err) {
+        setScanMessage(
+          err instanceof Error
+            ? `${err.message} Code conservé : ${code}.`
+            : `Recherche impossible. Code conservé : ${code}, complétez à la main.`
+        );
+      } finally {
+        setScanBusy(null);
+      }
+    },
+    []
+  );
+
+  const handleBarcodeScanned = useCallback(
+    (code: string) => {
+      setScannerMode(null);
+      void lookupBarcode(code);
+    },
+    [lookupBarcode]
+  );
+
+  const handleDatePhoto = useCallback(
+    async (photo: Blob) => {
+      setScannerMode(null);
+      setScanMessage(null);
+      setScanBusy('Lecture de la date sur votre appareil...');
+      try {
+        const { readExpirationDateFromImage } = await import('../lib/ocr-date.ts');
+        const result = await readExpirationDateFromImage(photo, (percent) => {
+          setScanBusy(`Lecture de la date sur votre appareil... ${percent} %`);
+        });
+        if (!result.expiration) {
+          setScanMessage(
+            "Aucune date lisible n'a été trouvée sur la photo. Reprenez la photo de plus près, bien à plat et sans reflet, ou saisissez la date à la main."
+          );
+          return;
+        }
+        setExpirationDate(result.expiration.date);
+        if (result.expiration.expirationType !== 'unknown') {
+          handleExpirationTypeChange(result.expiration.expirationType);
+        }
+        const typeLabel =
+          result.expiration.expirationType === 'use_by'
+            ? 'DLC, à consommer jusqu’au'
+            : result.expiration.expirationType === 'best_before'
+              ? 'DDM, de préférence avant'
+              : 'type de date à confirmer';
+        setScanMessage(
+          `Date lue : ${result.expiration.date} (${typeLabel}). Vérifiez-la sur l'emballage avant d'enregistrer, la lecture peut se tromper.`
+        );
+      } catch {
+        setScanMessage(
+          "La lecture de la date a échoué sur cet appareil. Saisissez la date à la main."
+        );
+      } finally {
+        setScanBusy(null);
+      }
+    },
+    []
+  );
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -199,7 +316,10 @@ export function AddProductModal({
       coldChainBroken,
       ddmReviewedUsable: editingProduct?.ddmReviewedUsable,
       ddmReviewedAt: editingProduct?.ddmReviewedAt,
-      notes: notes.trim() || undefined,
+      notes:
+        [notes.trim(), scannedBarcode ? `Code-barres : ${scannedBarcode}` : '']
+          .filter(Boolean)
+          .join(' · ') || undefined,
     };
 
     const reconciled = editingProduct
@@ -271,6 +391,75 @@ export function AddProductModal({
               {error}
             </div>
           )}
+
+
+          {/* Remplissage rapide par caméra */}
+          <div className="rounded-2xl border border-[#2E7D5B]/25 bg-[#E8F3EC]/50 p-3.5 space-y-2.5">
+            <span className="block text-xs font-semibold text-[#202923]">
+              Remplissage rapide par caméra
+            </span>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setScannerMode('barcode')}
+                disabled={scanBusy !== null}
+                aria-label="Scanner le code-barres du produit"
+                className="min-h-[52px] flex items-center justify-center gap-2 rounded-xl bg-[#2E7D5B] px-2 text-white text-sm font-semibold hover:bg-[#25664A] disabled:opacity-60 transition-colors"
+              >
+                <ScanBarcode className="w-5 h-5 shrink-0" aria-hidden="true" />
+                <span>Code-barres</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setScannerMode('date')}
+                disabled={scanBusy !== null}
+                aria-label="Photographier et lire la date de péremption"
+                className="min-h-[52px] flex items-center justify-center gap-2 rounded-xl border border-[#2E7D5B]/45 bg-white px-2 text-[#2E7D5B] text-sm font-semibold hover:bg-[#E8F3EC] disabled:opacity-60 transition-colors"
+              >
+                <CalendarSearch className="w-5 h-5 shrink-0" aria-hidden="true" />
+                <span>Lire la date</span>
+              </button>
+            </div>
+            <p className="text-[11px] text-[#7A847D] leading-relaxed">
+              Le code-barres cherche le produit dans Open Food Facts. La date est lue sur
+              votre appareil, aucune photo n'est envoyée à un serveur. Rien n'est
+              enregistré sans votre validation.
+            </p>
+            {scannedBarcode && (
+              <div className="flex items-center gap-2">
+                <label htmlFor="scanned-barcode" className="text-[11px] font-medium text-[#7A847D]">
+                  Code lu
+                </label>
+                <input
+                  id="scanned-barcode"
+                  type="text"
+                  inputMode="numeric"
+                  value={scannedBarcode}
+                  onChange={(e) => setScannedBarcode(e.target.value.replace(/[^\d]/g, ''))}
+                  className="min-h-[36px] flex-1 rounded-lg border border-[#202923]/14 bg-white px-2.5 font-mono text-xs text-[#202923] focus:border-[#2E7D5B] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => void lookupBarcode(scannedBarcode)}
+                  disabled={scanBusy !== null || scannedBarcode.length < 8}
+                  className="min-h-[36px] px-3 rounded-lg bg-white border border-[#2E7D5B]/45 text-[#2E7D5B] text-xs font-semibold disabled:opacity-60"
+                >
+                  Rechercher
+                </button>
+              </div>
+            )}
+            {scanBusy && (
+              <p role="status" className="flex items-center gap-2 text-xs font-medium text-[#2E7D5B]">
+                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                {scanBusy}
+              </p>
+            )}
+            {scanMessage && (
+              <p role="status" className="rounded-xl bg-white border border-[#2E7D5B]/25 px-3 py-2.5 text-xs text-[#202923] leading-relaxed">
+                {scanMessage}
+              </p>
+            )}
+          </div>
 
           {/* Photo Capture / Upload */}
           <div>
@@ -693,6 +882,16 @@ export function AddProductModal({
           </div>
         </form>
       </div>
+      {scannerMode && (
+        <Suspense fallback={null}>
+          <CameraScanner
+            mode={scannerMode}
+            onClose={() => setScannerMode(null)}
+            onBarcode={handleBarcodeScanned}
+            onPhoto={(photo) => void handleDatePhoto(photo)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
