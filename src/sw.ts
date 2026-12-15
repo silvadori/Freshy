@@ -51,6 +51,21 @@ registerRoute(
   })
 );
 
+// Chunks chargés à la demande, par exemple scan et OCR : mis en cache
+// après leur premier usage, sans alourdir le précache initial.
+registerRoute(
+  ({ url }) => url.pathname.startsWith('/assets/') && url.pathname.endsWith('.js'),
+  new StaleWhileRevalidate({
+    cacheName: 'freshy-chunks-cache',
+    plugins: [
+      new ExpirationPlugin({
+        maxEntries: 30,
+        maxAgeSeconds: 60 * 60 * 24 * 30,
+      }),
+    ],
+  })
+);
+
 registerRoute(
   ({ request, url }) =>
     request.destination === 'image' && url.pathname.startsWith('/src/assets/'),

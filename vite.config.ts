@@ -58,6 +58,16 @@ export default defineConfig(() => {
         },
         injectManifest: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,woff,woff2}'],
+          // Les bibliothèques de scan et d'OCR sont chargées à la demande :
+          // elles ne doivent pas alourdir le précache initial de la PWA.
+          globIgnores: [
+            '**/CameraScanner-*.js',
+            '**/ocr-date-*.js',
+            '**/open-food-facts-*.js',
+            '**/scan-utils-*.js',
+            '**/esm-*.js',
+            '**/src-*.js',
+          ],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         },
         devOptions: {
