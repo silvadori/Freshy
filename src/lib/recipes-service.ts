@@ -425,7 +425,7 @@ export async function fetchRecipeSuggestions(
       recipes: generateFallbackRecipes(prioritized, cleanPrefs, todayDateStr),
       source: 'fallback',
       message:
-        'Mode local : suggestions calculées sur votre appareil. Connectez-vous pour activer le chef IA.',
+        'Suggestions calculées sur votre appareil. Reconnectez-vous pour activer le chef IA.',
     };
   }
 

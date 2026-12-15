@@ -76,6 +76,8 @@ import { ProfileSettingsView } from './components/ProfileSettingsView.tsx';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { PWAInstallBanner } from './components/PWAInstallBanner.tsx';
 import { RecipeDetailModal } from './components/RecipeDetailModal.tsx';
+import { AuthLoadingScreen, SignInScreen } from './components/SignInScreen.tsx';
+import { firstNameFromUser } from './lib/greeting.ts';
 
 function FreshyAppShell() {
   const [authReady, setAuthReady] = useState(false);
@@ -185,24 +187,42 @@ function FreshyAppShell() {
         setErrorBanner(describeAuthError(err));
       });
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
       if (nextUser) {
+        // Migration des produits locaux éventuels avant l'affichage, pour
+        // ne jamais perdre silencieusement les données de cet appareil.
         try {
-          await migrateGuestProductsToUser(nextUser.uid);
+          const migrated = await migrateGuestProductsToUser(nextUser.uid);
+          if (migrated > 0) {
+            showToast(
+              `${migrated} produit${migrated > 1 ? 's' : ''} de cet appareil rattaché${migrated > 1 ? 's' : ''} à votre compte.`
+            );
+          }
         } catch {
-          // Non-blocking migration
+          // Non bloquant : les produits locaux restent sur l'appareil et
+          // la migration sera retentée à la prochaine connexion.
         }
         // Réenregistre l'abonnement push existant côté serveur : il a pu
-        // être créé en mode invité, ou perdu avec l'état éphémère Vercel.
+        // être perdu avec l'état éphémère Vercel.
         void syncExistingPushSubscription().catch(() => undefined);
+      } else {
+        // Déconnexion : on vide l'état affiché, l'écran de connexion prend
+        // le relais. Les données en cache restent liées au compte.
+        setProducts([]);
+        setNotifications([]);
+        setRecipes([]);
+        setFavoriteRecipes([]);
+        setActiveView('dashboard');
       }
+      setUser(nextUser);
+      setAuthReady(true);
     });
     return unsub;
   }, []);
 
   useEffect(() => {
-    if (!authReady) return;
+    // Connexion obligatoire : aucune donnée n'est chargée sans compte.
+    // Une session existante restaurée hors ligne charge le cache local.
+    if (!authReady || !user) return;
     setRecipePrefs(loadRecipePreferences(activeUid));
     setFavoriteRecipes(loadFavoriteRecipes(activeUid));
     void loadRecipeProfile(activeUid)
@@ -214,7 +234,7 @@ function FreshyAppShell() {
         console.warn('Cloud recipe profile fallback to local cache:', err);
       });
     void refreshData(activeUid);
-  }, [authReady, activeUid, refreshData]);
+  }, [authReady, user, activeUid, refreshData]);
 
   const prioritizedIngredients = useMemo(
     () =>
@@ -244,7 +264,7 @@ function FreshyAppShell() {
   );
 
   useEffect(() => {
-    if (!authReady || loading) return;
+    if (!authReady || !user || loading) return;
     if (prioritizedIngredients.length === 0) {
       setRecipes([]);
       return;
@@ -254,6 +274,7 @@ function FreshyAppShell() {
     }
   }, [
     authReady,
+    user,
     loading,
     activeView,
     prioritizedIngredients.length,
@@ -436,7 +457,7 @@ function FreshyAppShell() {
 
   const handleSignOut = async () => {
     await logOut();
-    showToast('Déconnecté. Mode local actif.');
+    showToast('Vous êtes déconnecté.');
   };
 
   const handleUpdateRecipePreferences = (next: RecipePreferences, regenerate = true) => {
@@ -530,6 +551,29 @@ function FreshyAppShell() {
     { id: 'profile', label: 'Profil', icon: UserIcon },
   ];
 
+  // Garde d'authentification : session en cours de restauration, écran
+  // d'attente sans flash ; sans compte, écran de connexion uniquement.
+  // Une session existante est restaurée par Firebase même hors ligne,
+  // les données en cache restent donc accessibles sans réseau.
+  if (!authReady) {
+    return <AuthLoadingScreen />;
+  }
+  if (!user) {
+    return (
+      <>
+        <SignInScreen errorBanner={errorBanner} onSignIn={handleSignIn} />
+        {toast && (
+          <div
+            role="status"
+            className="fixed bottom-6 right-4 z-50 rounded-xl bg-[#202923] px-4 py-2.5 text-xs font-medium text-white shadow-lg"
+          >
+            {toast}
+          </div>
+        )}
+      </>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#F8F9F6] text-[#202923] flex">
       <OfflineIndicator />
@@ -592,7 +636,7 @@ function FreshyAppShell() {
         <div className="space-y-3 pt-4 border-t border-[#202923]/8 px-1">
           <PWAInstallButton compact />
           <div className="text-xs text-[#7A847D] truncate">
-            {user ? user.email : 'Stockage local hors ligne'}
+            {user?.email ?? ''}
           </div>
         </div>
       </aside>
@@ -661,6 +705,7 @@ function FreshyAppShell() {
 
           {activeView === 'dashboard' && (
             <DashboardView
+              firstName={firstNameFromUser(user)}
               products={products}
               loading={loading}
               preparableRecipesCount={preparableRecipesCount}

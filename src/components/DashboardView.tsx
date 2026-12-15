@@ -6,10 +6,12 @@ import {
   groupProductsForDashboard,
 } from '../lib/expiration.ts';
 import { FRESHY_HERO_BASKET_IMAGE } from '../lib/sample-basket.ts';
+import { greetingFor } from '../lib/greeting.ts';
 import { ProductCard } from './ProductCard.tsx';
 import { STORAGE_THEME, StorageIconBadge } from './StorageIcon.tsx';
 
 interface DashboardViewProps {
+  firstName: string;
   products: Product[];
   loading: boolean;
   preparableRecipesCount: number;
@@ -24,12 +26,6 @@ interface DashboardViewProps {
   onOpenStorageLocation: (location: StorageLocation) => void;
 }
 
-function getGreeting(): string {
-  const hour = new Date().getHours();
-  if (hour >= 18 || hour < 5) return 'Bonsoir';
-  return 'Bonjour';
-}
-
 function formatNextExpiryShort(expirationDate: string): string {
   const days = calculateDaysRemaining(expirationDate);
   if (days < 0) return `date dépassée (-${Math.abs(days)}j)`;
@@ -39,6 +35,7 @@ function formatNextExpiryShort(expirationDate: string): string {
 }
 
 export function DashboardView({
+  firstName,
   products,
   loading,
   preparableRecipesCount,
@@ -141,7 +138,7 @@ export function DashboardView({
       <section className="flex items-start justify-between gap-4">
         <div>
           <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#202923] tracking-tight">
-            {getGreeting()}
+            {greetingFor(firstName)}
           </h2>
           <p className="mt-0.5 text-sm text-[#7A847D]">
             Voici l'état actuel de votre cuisine
