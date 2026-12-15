@@ -15,6 +15,7 @@ On achète, on range, on oublie. Les produits dépassent leur date au fond du r�
 - **Ajout par caméra** : scan du code-barres avec recherche du produit dans Open Food Facts (nom, catégorie, image), et lecture de la date de péremption sur l'étiquette par OCR local, dans le navigateur. Les informations préremplies restent toujours modifiables avant enregistrement.
 - **Mode invité et compte** : utilisation immédiate en local, ou compte Firebase avec synchronisation cloud entre appareils.
 - **Hors-ligne** : PWA installable, inventaire consultable sans connexion, modifications mises en file et synchronisées au retour du réseau.
+- **Invite d'installation mobile** : sur téléphone, une bannière propose d'ajouter Freshy à l'écran d'accueil, invite native sur Android et Chrome, instructions Partager puis Sur l'écran d'accueil sur iOS. Fermeture ou refus : pas de réaffichage pendant 14 jours.
 
 ## Stack technique
 

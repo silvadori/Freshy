@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>Freshy — Suivi intelligent de dates de péremption</title>
+    <title>Freshy : suivi intelligent de dates de péremption</title>
     <meta
       name="description"
       content="Suivi intelligent de dates de péremption et gestion anti-gaspillage alimentaire."
@@ -28,6 +28,15 @@
       href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
       rel="stylesheet"
     />
+    <script>
+      // Capture l'invite d'installation même si le navigateur l'envoie
+      // avant le chargement de l'application. Le hook usePWAInstall la récupère.
+      window.__freshyInstallPrompt = null;
+      window.addEventListener('beforeinstallprompt', function (evenement) {
+        evenement.preventDefault();
+        window.__freshyInstallPrompt = evenement;
+      });
+    </script>
   </head>
   <body class="bg-[#F8F9F6] text-[#202923] antialiased selection:bg-[#E8F3EC] selection:text-[#2E7D5B]">
     <div id="root"></div>
