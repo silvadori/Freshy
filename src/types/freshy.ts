@@ -115,7 +115,13 @@ export interface OfflineMutation {
   timestamp: number;
 }
 
-export type AppView = 'dashboard' | 'inventory' | 'cook' | 'categories' | 'profile';
+export type AppView =
+  | 'dashboard'
+  | 'inventory'
+  | 'cook'
+  | 'categories'
+  | 'notifications'
+  | 'profile';
 
 export type CuisinePreference = 'all' | 'Marocaine' | 'Méditerranéenne' | 'Internationale';
 
