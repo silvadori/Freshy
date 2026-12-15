@@ -1,0 +1,95 @@
+# Freshy
+
+**Freshy** est une application web progressive (PWA) anti-gaspillage alimentaire, pensée pour les foyers francophones. Elle aide à suivre ce qu'il y a dans le réfrigérateur, le congélateur et le placard, à repérer les produits qui périment bientôt, et à les cuisiner avant de les jeter.
+
+## Le problème
+
+On achète, on range, on oublie. Les produits dépassent leur date au fond du réfrigérateur et finissent à la poubelle, avec l'argent dépensé pour les acheter. Freshy rend ces dates visibles au bon moment : assez tôt pour agir, pas trop tôt pour être ignorées.
+
+## Fonctionnalités
+
+- **Inventaire par lieu de stockage** : réfrigérateur, congélateur, placard, avec catégories, quantités et unités.
+- **Suivi des dates sérieux** : distinction DLC (date limite de consommation) et DDM (date de durabilité minimale), emballage ouvert ou abîmé, chaîne du froid rompue, et recommandations adaptées au niveau de risque.
+- **Alertes d'expiration** : rappels à J-3, J-1 et le jour J, dans l'application et par notifications push Web.
+- **Recettes anti-gaspi** : propositions à partir des produits qui périment en premier, avec préférences de cuisine (marocaine, méditerranéenne, internationale), régime, allergies strictement exclues, temps de préparation et nombre de personnes. Un moteur local fonctionne sans IA, et Gemini peut générer des recettes sur mesure côté serveur.
+- **Mode invité et compte** : utilisation immédiate en local, ou compte Firebase avec synchronisation cloud entre appareils.
+- **Hors-ligne** : PWA installable, inventaire consultable sans connexion, modifications mises en file et synchronisées au retour du réseau.
+
+## Stack technique
+
+| Partie | Technologie |
+| --- | --- |
+| Interface | React 19, TypeScript, Vite, Tailwind CSS |
+| Serveur | Express, Node.js |
+| Données et comptes | Firebase Authentication, Cloud Firestore |
+| Recettes IA | Google Gemini, appelé uniquement côté serveur |
+| Notifications | Web Push (VAPID), planification par cron |
+| PWA | vite-plugin-pwa, Workbox |
+| Tests | Vitest |
+
+## Démarrage
+
+Prérequis : Node.js 20 ou plus récent, et un projet Firebase avec Authentication et Firestore activés.
+
+```bash
+git clone https://github.com/silvadori/Frechy.git
+cd Frechy
+npm install
+cp .env.example .env
+npm run dev
+```
+
+L'application démarre sur http://localhost:3000.
+
+### Variables d'environnement
+
+À renseigner dans `.env` (jamais commité) :
+
+| Variable | Rôle |
+| --- | --- |
+| `GEMINI_API_KEY` | Clé API Google Gemini, utilisée côté serveur pour les recettes IA |
+| `APP_URL` | URL publique de l'application déployée |
+| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` | Clés Web Push, à générer avec `npx web-push generate-vapid-keys` |
+| `VAPID_SUBJECT` | Contact des notifications push, au format `mailto:...` |
+| `CRON_SECRET` | Secret qui protège l'endpoint de vérification planifiée des expirations |
+
+La configuration web Firebase se trouve dans `firebase-applet-config.json`. Ce sont des identifiants publics de projet, pas des secrets : la protection réelle vient des règles Firestore (`firestore.rules`), qui refusent tout accès par défaut et vérifient le propriétaire de chaque document. Pensez aussi à restreindre la clé dans la console Google Cloud.
+
+## Scripts
+
+| Commande | Effet |
+| --- | --- |
+| `npm run dev` | Serveur de développement avec rechargement à chaud |
+| `npm run build` | Build de production dans `dist/` |
+| `npm start` | Lance le serveur en mode production |
+| `npm test` | Lance la suite de tests Vitest |
+| `npm run lint` | Vérification de types TypeScript |
+
+## Structure du projet
+
+```text
+src/
+  components/   Écrans et composants d'interface
+  lib/          Logique métier : expiration, recettes, données, hors-ligne
+  server/       Recettes IA, notifications push, planification
+  middleware/   Authentification Firebase côté serveur
+  types/        Modèle de données Freshy
+tests/          Tests Vitest de la logique métier et de la sécurité
+server.ts       Point d'entrée du serveur Express
+firestore.rules Règles de sécurité Firestore
+```
+
+## Sécurité
+
+- Règles Firestore fermées par défaut, accès limité au propriétaire, e-mail vérifié exigé.
+- Jeton Firebase validé côté serveur sur chaque endpoint protégé.
+- Clé Gemini jamais exposée au navigateur, entrées validées et bornées, limitation de débit sur les routes IA.
+- Endpoints push validés, secret cron comparé en temps constant.
+
+## État du projet
+
+Prototype avancé en cours de finition. Les parcours principaux fonctionnent ; la documentation, l'intégration continue et le durcissement avant ouverture au public sont en cours.
+
+## Auteur
+
+Younes Adil, développeur web à Marrakech. Portfolio : https://younesadil.com

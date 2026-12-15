@@ -1,7 +1,9 @@
 {
-  "name": "react-example",
+  "name": "freshy",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
+  "description": "PWA anti-gaspillage alimentaire : suivi des dates de péremption, alertes et recettes anti-gaspi.",
+  "author": "Younes Adil",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
