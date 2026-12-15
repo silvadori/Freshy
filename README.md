@@ -32,8 +32,8 @@ On achète, on range, on oublie. Les produits dépassent leur date au fond du r�
 Prérequis : Node.js 20 ou plus récent, et un projet Firebase avec Authentication et Firestore activés.
 
 ```bash
-git clone https://github.com/silvadori/Frechy.git
-cd Frechy
+git clone https://github.com/silvadori/Freshy.git
+cd Freshy
 npm install
 cp .env.example .env
 npm run dev
