@@ -1,4 +1,5 @@
 import {
+  Component,
   lazy,
   Suspense,
   useCallback,
@@ -7,6 +8,7 @@ import {
   useState,
   type ChangeEvent,
   type FormEvent,
+  type ReactNode,
 } from 'react';
 import {
   AlertTriangle,
@@ -53,6 +55,48 @@ import type { CameraScannerMode } from './CameraScanner.tsx';
 const CameraScanner = lazy(() =>
   import('./CameraScanner.tsx').then((module) => ({ default: module.CameraScanner }))
 );
+
+/**
+ * Keeps a scanner chunk load failure local to the camera block: the
+ * add-product form must stay usable even if the lazy scanner cannot load.
+ */
+class ScannerErrorBoundary extends Component<
+  { onClose: () => void; children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div
+        role="alert"
+        className="fixed inset-0 z-[60] flex items-center justify-center bg-[#202923]/45 p-5"
+      >
+        <div className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl space-y-3">
+          <p className="text-sm font-semibold text-[#202923]">
+            Le scanner n'a pas pu se charger
+          </p>
+          <p className="text-xs text-[#7A847D] leading-relaxed">
+            Vérifiez votre connexion, puis réessayez. Vous pouvez aussi remplir le
+            formulaire à la main, il reste entièrement utilisable.
+          </p>
+          <button
+            type="button"
+            onClick={this.props.onClose}
+            className="w-full min-h-[44px] rounded-xl bg-[#2E7D5B] text-white text-sm font-semibold hover:bg-[#25664A] transition-colors"
+          >
+            Revenir au formulaire
+          </button>
+        </div>
+      </div>
+    );
+  }
+}
 
 interface AddProductModalProps {
   isOpen: boolean;
@@ -155,8 +199,6 @@ export function AddProductModal({
     setScanBusy(null);
     setScannedBarcode('');
   }, [isOpen, editingProduct]);
-
-  if (!isOpen) return null;
 
   const handleExpirationTypeChange = (nextType: ExpirationType) => {
     setExpirationType(nextType);
@@ -343,6 +385,11 @@ export function AddProductModal({
       setSaving(false);
     }
   };
+
+  // Early return AFTER every hook: returning before the useCallback calls
+  // above changed the hook count between closed and open renders and
+  // crashed the whole app through the ErrorBoundary.
+  if (!isOpen) return null;
 
   const quickDates = [
     { label: "Aujourd'hui", value: today },
@@ -883,14 +930,16 @@ export function AddProductModal({
         </form>
       </div>
       {scannerMode && (
-        <Suspense fallback={null}>
-          <CameraScanner
-            mode={scannerMode}
-            onClose={() => setScannerMode(null)}
-            onBarcode={handleBarcodeScanned}
-            onPhoto={(photo) => void handleDatePhoto(photo)}
-          />
-        </Suspense>
+        <ScannerErrorBoundary onClose={() => setScannerMode(null)}>
+          <Suspense fallback={null}>
+            <CameraScanner
+              mode={scannerMode}
+              onClose={() => setScannerMode(null)}
+              onBarcode={handleBarcodeScanned}
+              onPhoto={(photo) => void handleDatePhoto(photo)}
+            />
+          </Suspense>
+        </ScannerErrorBoundary>
       )}
     </div>
   );
