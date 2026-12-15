@@ -65,4 +65,38 @@ describe('Notification scheduling and deduplication', () => {
     expect(due).toHaveLength(1);
     expect(due[0].productId).toBe('p2');
   });
+
+  it('suppresses consume reminders and emits conservative safety alert for damaged, cold-chain-broken, or misstored items', () => {
+    const products = [
+      {
+        id: 'p_dmg',
+        userId: 'u1',
+        name: 'Fraises écrasées',
+        expirationDate: '2026-12-15',
+        status: 'active' as const,
+        expirationType: 'use_by' as const,
+        packagingDamaged: true,
+      },
+      {
+        id: 'p_cold',
+        userId: 'u1',
+        name: 'Saumon tiédi',
+        expirationDate: today,
+        status: 'active' as const,
+        expirationType: 'use_by' as const,
+        coldChainBroken: true,
+      },
+    ];
+
+    const firstRun = computeDueNotifications(products, [], prefs, today);
+    expect(firstRun).toHaveLength(2);
+    for (const notif of firstRun) {
+      expect(notif.body).not.toContain('Pensez à le consommer');
+      expect(notif.body).toContain('Alerte sécurité');
+      expect(notif.body).toContain('jetez ce produit');
+    }
+
+    const secondRun = computeDueNotifications(products, firstRun, prefs, '2026-12-15');
+    expect(secondRun).toHaveLength(0);
+  });
 });

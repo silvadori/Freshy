@@ -5,7 +5,7 @@ import type {
   Recipe,
   RecipePreferences,
 } from '../types/freshy.ts';
-import { getTodayDateString } from './expiration.ts';
+import { assessProductSafety, getTodayDateString } from './expiration.ts';
 import {
   DEFAULT_RECIPE_PREFERENCES,
   computeInventoryAfterPreparation,
@@ -13,7 +13,11 @@ import {
   normalizeFoodText,
   prioritizeActiveIngredients,
   recipeContainsAllergy,
+  recipeContainsUnsafeSafetyAdvice,
+  recipeUsesBlockedProduct,
   recipeViolatesDiet,
+  validateAndNormalizeRecipes,
+  type RawRecipeCandidate,
 } from './recipes-engine.ts';
 import {
   LOCAL_GUEST_UID,
@@ -47,6 +51,7 @@ export interface RecipeServiceFetchDeps {
   fetchFn?: (input: string, init?: RequestInit) => Promise<Response>;
   isSignedIn?: () => Promise<boolean>;
   isOnline?: () => boolean;
+  todayDateStr?: string;
 }
 
 export interface InventoryPersistenceDeps {
@@ -385,11 +390,17 @@ export async function fetchRecipeSuggestions(
   deps: RecipeServiceFetchDeps = {}
 ): Promise<RecipeSuggestionResponse> {
   const cleanPrefs = sanitizeRecipePreferences(preferences);
-  const todayDateStr = getTodayDateString();
+  const todayDateStr = deps.todayDateStr ?? getTodayDateString();
   const prioritized = prioritizeActiveIngredients(products, {
     todayDateStr,
     includeExpired: cleanPrefs.includeExpired,
   });
+  const blockedProducts = products.filter(
+    (p) =>
+      p.status === 'active' &&
+      p.quantity > 0 &&
+      !assessProductSafety(p, todayDateStr).canUseInRecipes
+  );
 
   if (prioritized.length === 0) {
     return {
@@ -402,7 +413,7 @@ export async function fetchRecipeSuggestions(
   const online = deps.isOnline ? deps.isOnline() : isClientOnline();
   if (!online) {
     return {
-      recipes: generateFallbackRecipes(prioritized, cleanPrefs),
+      recipes: generateFallbackRecipes(prioritized, cleanPrefs, todayDateStr),
       source: 'fallback',
       message: 'Mode hors ligne : suggestions calculées localement à partir de votre stock.',
     };
@@ -411,7 +422,7 @@ export async function fetchRecipeSuggestions(
   const signedIn = deps.isSignedIn ? await deps.isSignedIn() : await defaultIsSignedIn();
   if (!signedIn) {
     return {
-      recipes: generateFallbackRecipes(prioritized, cleanPrefs),
+      recipes: generateFallbackRecipes(prioritized, cleanPrefs, todayDateStr),
       source: 'fallback',
       message:
         'Mode local : suggestions calculées sur votre appareil. Connectez-vous pour activer le chef IA.',
@@ -434,7 +445,7 @@ export async function fetchRecipeSuggestions(
 
     if (response.status === 429) {
       return {
-        recipes: generateFallbackRecipes(prioritized, cleanPrefs),
+        recipes: generateFallbackRecipes(prioritized, cleanPrefs, todayDateStr),
         source: 'fallback',
         message:
           'Limite temporaire des suggestions IA atteinte : recettes calculées localement à partir de votre stock.',
@@ -443,7 +454,7 @@ export async function fetchRecipeSuggestions(
 
     if (response.status === 401) {
       return {
-        recipes: generateFallbackRecipes(prioritized, cleanPrefs),
+        recipes: generateFallbackRecipes(prioritized, cleanPrefs, todayDateStr),
         source: 'fallback',
         message:
           'Session expirée : recettes calculées localement. Reconnectez-vous pour retrouver les suggestions IA.',
@@ -460,16 +471,28 @@ export async function fetchRecipeSuggestions(
       message?: string;
     };
 
+    const locallyValidated = Array.isArray(data.recipes)
+      ? validateAndNormalizeRecipes(
+          data.recipes as RawRecipeCandidate[],
+          prioritized,
+          cleanPrefs,
+          { blockedProducts, todayDateStr }
+        )
+      : [];
+
+    const safeRecipes =
+      locallyValidated.length > 0
+        ? locallyValidated
+        : generateFallbackRecipes(prioritized, cleanPrefs, todayDateStr);
+
     return {
-      recipes: Array.isArray(data.recipes)
-        ? data.recipes
-        : generateFallbackRecipes(prioritized, cleanPrefs),
-      source: data.source === 'ai' ? 'ai' : 'fallback',
+      recipes: safeRecipes,
+      source: locallyValidated.length > 0 && data.source === 'ai' ? 'ai' : 'fallback',
       message: data.message,
     };
   } catch {
     return {
-      recipes: generateFallbackRecipes(prioritized, cleanPrefs),
+      recipes: generateFallbackRecipes(prioritized, cleanPrefs, todayDateStr),
       source: 'fallback',
     };
   }
@@ -478,9 +501,11 @@ export async function fetchRecipeSuggestions(
 function buildLocalSafeSubstitutions(
   ingredientName: string,
   products: Product[],
-  preferences: RecipePreferences
+  preferences: RecipePreferences,
+  todayDateStr: string = getTodayDateString()
 ): SubstitutionResult[] {
   const prioritized = prioritizeActiveIngredients(products, {
+    todayDateStr,
     includeExpired: preferences.includeExpired,
   });
   const normTarget = normalizeFoodText(ingredientName);
@@ -536,11 +561,23 @@ export async function requestIngredientSubstitution(
   deps: RecipeServiceFetchDeps = {}
 ): Promise<SubstitutionResult[]> {
   const cleanPrefs = sanitizeRecipePreferences(preferences);
+  const todayDateStr = deps.todayDateStr ?? getTodayDateString();
+  const prioritized = prioritizeActiveIngredients(products, {
+    todayDateStr,
+    includeExpired: cleanPrefs.includeExpired,
+  });
+  const blockedProducts = products.filter(
+    (p) =>
+      p.status === 'active' &&
+      p.quantity > 0 &&
+      !assessProductSafety(p, todayDateStr).canUseInRecipes
+  );
+
   const online = deps.isOnline ? deps.isOnline() : isClientOnline();
   const signedIn = deps.isSignedIn ? await deps.isSignedIn() : await defaultIsSignedIn();
 
   if (!online || !signedIn) {
-    return buildLocalSafeSubstitutions(ingredientName, products, cleanPrefs);
+    return buildLocalSafeSubstitutions(ingredientName, products, cleanPrefs, todayDateStr);
   }
 
   const fetchImpl = deps.fetchFn ?? authFetch;
@@ -552,7 +589,7 @@ export async function requestIngredientSubstitution(
       body: JSON.stringify({
         recipeTitle,
         ingredientName,
-        products: products.filter((p) => p.status === 'active'),
+        products: prioritized.map((item) => item.product),
         preferences: cleanPrefs,
       }),
     });
@@ -561,11 +598,34 @@ export async function requestIngredientSubstitution(
       throw new Error(`HTTP ${response.status}`);
     }
     const data = (await response.json()) as { substitutes?: SubstitutionResult[] };
-    return Array.isArray(data.substitutes) && data.substitutes.length > 0
-      ? data.substitutes
-      : buildLocalSafeSubstitutions(ingredientName, products, cleanPrefs);
+    const validatedSubs = Array.isArray(data.substitutes)
+      ? data.substitutes.filter((sub) => {
+          if (!sub || typeof sub.name !== 'string' || !sub.name.trim()) return false;
+          if (sub.productId) {
+            const matchedSafe = prioritized.find((item) => item.product.id === sub.productId);
+            if (!matchedSafe) return false;
+          }
+          const pseudo = {
+            title: sub.name,
+            description: typeof sub.reason === 'string' ? sub.reason : '',
+            availableIngredients: [{ name: sub.name, quantity: 1, unit: 'unité' }],
+            missingIngredients: [],
+            instructions: [],
+          };
+          return (
+            !recipeContainsAllergy(pseudo, cleanPrefs.allergies) &&
+            !recipeViolatesDiet(pseudo, cleanPrefs.diet) &&
+            !recipeContainsUnsafeSafetyAdvice(pseudo) &&
+            !recipeUsesBlockedProduct(pseudo, prioritized, blockedProducts)
+          );
+        })
+      : [];
+
+    return validatedSubs.length > 0
+      ? validatedSubs
+      : buildLocalSafeSubstitutions(ingredientName, products, cleanPrefs, todayDateStr);
   } catch {
-    return buildLocalSafeSubstitutions(ingredientName, products, cleanPrefs);
+    return buildLocalSafeSubstitutions(ingredientName, products, cleanPrefs, todayDateStr);
   }
 }
 

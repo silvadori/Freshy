@@ -1,5 +1,6 @@
 import type { Express, NextFunction, RequestHandler, Response } from 'express';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
+import { normalizeProductSafetyFields } from '../lib/expiration.ts';
 import type { Product } from '../types/freshy.ts';
 import {
   createRateLimitMiddleware,
@@ -27,6 +28,7 @@ const VALID_CATEGORIES = new Set([
 
 const VALID_UNITS = new Set(['piece', 'kg', 'g', 'L', 'ml', 'package']);
 const VALID_STORAGE = new Set(['refrigerator', 'freezer', 'pantry']);
+const VALID_STATUSES = new Set(['active', 'consumed', 'discarded']);
 const VALID_EXPIRATION_TYPES = new Set(['use_by', 'best_before', 'unknown']);
 const VALID_POST_EXPIRATION_POLICIES = new Set([
   'never',
@@ -86,50 +88,77 @@ function sanitizeValidatedProducts(
       return { ok: false, error: `Quantité invalide à l'index ${i}.` };
     }
 
-    const categoryId =
-      typeof item.categoryId === 'string' && VALID_CATEGORIES.has(item.categoryId)
-        ? (item.categoryId as Product['categoryId'])
-        : 'other';
+    if (
+      item.categoryId !== undefined &&
+      (typeof item.categoryId !== 'string' || !VALID_CATEGORIES.has(item.categoryId))
+    ) {
+      return { ok: false, error: `Catégorie invalide à l'index ${i}.` };
+    }
+    if (
+      item.unit !== undefined &&
+      (typeof item.unit !== 'string' || !VALID_UNITS.has(item.unit))
+    ) {
+      return { ok: false, error: `Unité invalide à l'index ${i}.` };
+    }
+    if (
+      item.storageLocation !== undefined &&
+      (typeof item.storageLocation !== 'string' || !VALID_STORAGE.has(item.storageLocation))
+    ) {
+      return { ok: false, error: `Emplacement de stockage invalide à l'index ${i}.` };
+    }
+    if (
+      item.status !== undefined &&
+      (typeof item.status !== 'string' || !VALID_STATUSES.has(item.status))
+    ) {
+      return { ok: false, error: `Statut de produit invalide à l'index ${i}.` };
+    }
+    if (
+      item.expirationType !== undefined &&
+      (typeof item.expirationType !== 'string' || !VALID_EXPIRATION_TYPES.has(item.expirationType))
+    ) {
+      return { ok: false, error: `Type d'expiration invalide à l'index ${i}.` };
+    }
+    if (
+      item.postExpirationPolicy !== undefined &&
+      (typeof item.postExpirationPolicy !== 'string' ||
+        !VALID_POST_EXPIRATION_POLICIES.has(item.postExpirationPolicy))
+    ) {
+      return { ok: false, error: `Politique post-expiration invalide à l'index ${i}.` };
+    }
+    if (
+      item.storageCondition !== undefined &&
+      (typeof item.storageCondition !== 'string' ||
+        !VALID_STORAGE_CONDITIONS.has(item.storageCondition))
+    ) {
+      return { ok: false, error: `Condition de conservation invalide à l'index ${i}.` };
+    }
+    if (
+      item.packageStatus !== undefined &&
+      (typeof item.packageStatus !== 'string' || !VALID_PACKAGE_STATUSES.has(item.packageStatus))
+    ) {
+      return { ok: false, error: `État d'emballage invalide à l'index ${i}.` };
+    }
+    if (item.packagingDamaged !== undefined && typeof item.packagingDamaged !== 'boolean') {
+      return { ok: false, error: `Champ "packagingDamaged" invalide à l'index ${i}.` };
+    }
+    if (item.coldChainBroken !== undefined && typeof item.coldChainBroken !== 'boolean') {
+      return { ok: false, error: `Champ "coldChainBroken" invalide à l'index ${i}.` };
+    }
+    if (item.ddmReviewedUsable !== undefined && typeof item.ddmReviewedUsable !== 'boolean') {
+      return { ok: false, error: `Champ "ddmReviewedUsable" invalide à l'index ${i}.` };
+    }
+    if (item.ddmReviewedAt !== undefined && typeof item.ddmReviewedAt !== 'string') {
+      return { ok: false, error: `Champ "ddmReviewedAt" invalide à l'index ${i}.` };
+    }
 
-    const unit =
-      typeof item.unit === 'string' && VALID_UNITS.has(item.unit)
-        ? (item.unit as Product['unit'])
-        : 'piece';
-
+    const categoryId = (item.categoryId as Product['categoryId'] | undefined) ?? 'other';
+    const unit = (item.unit as Product['unit'] | undefined) ?? 'piece';
     const storageLocation =
-      typeof item.storageLocation === 'string' && VALID_STORAGE.has(item.storageLocation)
-        ? (item.storageLocation as Product['storageLocation'])
-        : 'refrigerator';
+      (item.storageLocation as Product['storageLocation'] | undefined) ?? 'refrigerator';
+    const status = (item.status as Product['status'] | undefined) ?? 'active';
 
-    const status =
-      item.status === 'consumed' || item.status === 'discarded' ? item.status : 'active';
-
-    const expirationType =
-      typeof item.expirationType === 'string' &&
-      VALID_EXPIRATION_TYPES.has(item.expirationType)
-        ? (item.expirationType as Product['expirationType'])
-        : undefined;
-
-    const postExpirationPolicy =
-      typeof item.postExpirationPolicy === 'string' &&
-      VALID_POST_EXPIRATION_POLICIES.has(item.postExpirationPolicy)
-        ? (item.postExpirationPolicy as Product['postExpirationPolicy'])
-        : undefined;
-
-    const storageCondition =
-      typeof item.storageCondition === 'string' &&
-      VALID_STORAGE_CONDITIONS.has(item.storageCondition)
-        ? (item.storageCondition as Product['storageCondition'])
-        : undefined;
-
-    const packageStatus =
-      typeof item.packageStatus === 'string' &&
-      VALID_PACKAGE_STATUSES.has(item.packageStatus)
-        ? (item.packageStatus as Product['packageStatus'])
-        : undefined;
-
-    // Always bind userId to the verified authenticated user
-    sanitized.push({
+    // Always bind userId to the verified authenticated user and strip ineligible DDM review approvals
+    const normalized = normalizeProductSafetyFields({
       id: item.id.trim(),
       userId: authenticatedUid,
       name: item.name.trim(),
@@ -142,10 +171,18 @@ function sanitizeValidatedProducts(
       quantity,
       unit,
       storageLocation,
-      ...(expirationType ? { expirationType } : {}),
-      ...(postExpirationPolicy ? { postExpirationPolicy } : {}),
-      ...(storageCondition ? { storageCondition } : {}),
-      ...(packageStatus ? { packageStatus } : {}),
+      ...(item.expirationType
+        ? { expirationType: item.expirationType as Product['expirationType'] }
+        : {}),
+      ...(item.postExpirationPolicy
+        ? { postExpirationPolicy: item.postExpirationPolicy as Product['postExpirationPolicy'] }
+        : {}),
+      ...(item.storageCondition
+        ? { storageCondition: item.storageCondition as Product['storageCondition'] }
+        : {}),
+      ...(item.packageStatus
+        ? { packageStatus: item.packageStatus as Product['packageStatus'] }
+        : {}),
       ...(typeof item.packagingDamaged === 'boolean'
         ? { packagingDamaged: item.packagingDamaged }
         : {}),
@@ -164,6 +201,8 @@ function sanitizeValidatedProducts(
       updatedAt:
         typeof item.updatedAt === 'string' ? item.updatedAt.slice(0, 64) : new Date().toISOString(),
     });
+
+    sanitized.push(normalized);
   }
 
   return { ok: true, data: sanitized };
@@ -193,6 +232,13 @@ export function validateSuggestPayload(
 
   if (body.preferences !== undefined && !isPlainObject(body.preferences)) {
     return { ok: false, error: 'Le champ "preferences" doit être un objet.' };
+  }
+  if (
+    isPlainObject(body.preferences) &&
+    body.preferences.includeExpired !== undefined &&
+    typeof body.preferences.includeExpired !== 'boolean'
+  ) {
+    return { ok: false, error: 'Le champ "preferences.includeExpired" doit être un booléen.' };
   }
 
   let excludeTitles: string[] = [];

@@ -9,6 +9,7 @@ import type {
   RecipePreferences,
 } from '../types/freshy.ts';
 import {
+  addDaysToDateString,
   assessProductSafety,
   calculateDaysRemaining,
   getTodayDateString,
@@ -789,12 +790,32 @@ const FALLBACK_TEMPLATES: RecipeTemplate[] = [
   },
 ];
 
+function resolveTodayForPrioritized(
+  prioritized: PrioritizedIngredient[],
+  explicitToday?: string
+): string {
+  if (explicitToday) return explicitToday;
+  const sample = prioritized.find((item) => Number.isFinite(item.daysRemaining));
+  if (sample) {
+    try {
+      return addDaysToDateString(sample.product.expirationDate, -sample.daysRemaining);
+    } catch {
+      return getTodayDateString();
+    }
+  }
+  return getTodayDateString();
+}
+
 export function generateFallbackRecipes(
   prioritized: PrioritizedIngredient[],
-  prefs: RecipePreferences
+  prefs: RecipePreferences,
+  todayDateStr?: string
 ): Recipe[] {
+  const effectiveToday = resolveTodayForPrioritized(prioritized, todayDateStr);
   const safePrioritized = prioritized.filter(
-    (item) => !productViolatesAllergyOrDiet(item.product, prefs.allergies, prefs.diet)
+    (item) =>
+      assessProductSafety(item.product, effectiveToday).canUseInRecipes &&
+      !productViolatesAllergyOrDiet(item.product, prefs.allergies, prefs.diet)
   );
   if (safePrioritized.length === 0) return [];
 
@@ -846,7 +867,9 @@ export function generateFallbackRecipes(
     });
   }
 
-  const validated = validateAndNormalizeRecipes(candidates, safePrioritized, prefs);
+  const validated = validateAndNormalizeRecipes(candidates, safePrioritized, prefs, {
+    todayDateStr: effectiveToday,
+  });
 
   // If filters (like diet/allergies/cuisine/difficulty/maxPrep) left < 3 recipes, synthesize adaptive express bowls from safe items
   const adaptiveTemplates: Array<{
@@ -911,7 +934,9 @@ export function generateFallbackRecipes(
       instructions: ad.instructions,
     }));
 
-    const extra = validateAndNormalizeRecipes(adaptiveCandidates, safePrioritized, prefs);
+    const extra = validateAndNormalizeRecipes(adaptiveCandidates, safePrioritized, prefs, {
+      todayDateStr: effectiveToday,
+    });
     const existingIds = new Set(validated.map((r) => r.id));
     for (const r of extra) {
       if (!existingIds.has(r.id)) {

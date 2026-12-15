@@ -111,6 +111,23 @@ async function startServer() {
         p.expirationType === 'unknown'
           ? { expirationType: p.expirationType }
           : {}),
+        ...(p.storageLocation === 'refrigerator' ||
+        p.storageLocation === 'freezer' ||
+        p.storageLocation === 'pantry'
+          ? { storageLocation: p.storageLocation }
+          : {}),
+        ...(p.storageCondition === 'refrigerator' ||
+        p.storageCondition === 'freezer' ||
+        p.storageCondition === 'room_temperature' ||
+        p.storageCondition === 'unknown'
+          ? { storageCondition: p.storageCondition }
+          : {}),
+        ...(typeof p.packagingDamaged === 'boolean'
+          ? { packagingDamaged: p.packagingDamaged }
+          : {}),
+        ...(typeof p.coldChainBroken === 'boolean'
+          ? { coldChainBroken: p.coldChainBroken }
+          : {}),
         status: p.status === 'consumed' || p.status === 'discarded' ? p.status : 'active',
       }));
 

@@ -13,6 +13,8 @@ import {
   normalizeFoodText,
   prioritizeActiveIngredients,
   recipeContainsAllergy,
+  recipeContainsUnsafeSafetyAdvice,
+  recipeUsesBlockedProduct,
   recipeViolatesDiet,
   validateAndNormalizeRecipes,
   type RawRecipeCandidate,
@@ -210,7 +212,7 @@ export async function suggestRecipesFromInventory(input: {
   const ai = input.aiClient !== undefined ? input.aiClient : getGeminiClient();
   if (!ai) {
     return {
-      recipes: generateFallbackRecipes(prioritized, prefs),
+      recipes: generateFallbackRecipes(prioritized, prefs, todayDateStr),
       prioritizedIngredients: prioritized,
       source: 'fallback',
     };
@@ -291,7 +293,7 @@ export async function suggestRecipesFromInventory(input: {
 
     if (validated.length === 0) {
       return {
-        recipes: generateFallbackRecipes(prioritized, prefs),
+        recipes: generateFallbackRecipes(prioritized, prefs, todayDateStr),
         prioritizedIngredients: prioritized,
         source: 'fallback',
       };
@@ -305,7 +307,7 @@ export async function suggestRecipesFromInventory(input: {
   } catch (err) {
     console.warn('Gemini recipe generation fallback triggered:', err);
     return {
-      recipes: generateFallbackRecipes(prioritized, prefs),
+      recipes: generateFallbackRecipes(prioritized, prefs, todayDateStr),
       prioritizedIngredients: prioritized,
       source: 'fallback',
     };
@@ -317,14 +319,22 @@ export async function suggestIngredientSubstitutions(input: {
   ingredientName: string;
   products: Product[];
   preferences?: unknown;
+  todayDateStr?: string;
+  aiClient?: RecipeAiClientLike | null;
 }): Promise<{ substitutes: SubstitutionOption[]; source: 'ai' | 'fallback' }> {
+  const todayDateStr = input.todayDateStr ?? getTodayDateString();
   const prefs = sanitizePreferences(input.preferences);
   const prioritized = prioritizeActiveIngredients(input.products, {
+    todayDateStr,
     includeExpired: prefs.includeExpired,
+  });
+  const blockedProducts = input.products.filter((p) => {
+    if (p.status !== 'active' || p.quantity <= 0) return false;
+    return !assessProductSafety(p, todayDateStr).canUseInRecipes;
   });
 
   const cleanTarget = input.ingredientName.trim().slice(0, 80);
-  const ai = getGeminiClient();
+  const ai = input.aiClient !== undefined ? input.aiClient : getGeminiClient();
 
   if (ai && cleanTarget) {
     try {
@@ -344,7 +354,7 @@ export async function suggestIngredientSubstitutions(input: {
         }),
         config: {
           systemInstruction:
-            'Propose 3 remplacements culinaires réalistes en français (en privilégiant les produits déjà disponibles dans inventaire_disponible si compatibles). Respecte strictement allergies_a_exclure.',
+            'Propose 3 remplacements culinaires réalistes en français (en privilégiant les produits déjà disponibles dans inventaire_disponible si compatibles). Respecte strictement allergies_a_exclure. Ne propose jamais de produit périmé, abîmé, ou de goûter pour vérifier.',
           responseMimeType: 'application/json',
           responseSchema: SUBSTITUTION_RESPONSE_SCHEMA,
         },
@@ -359,16 +369,19 @@ export async function suggestIngredientSubstitutions(input: {
         const cleaned: SubstitutionOption[] = list
           .filter((s) => s && typeof s.name === 'string' && s.name.trim())
           .filter((s) => {
+            const subName = s.name!.trim();
             const pseudo = {
-              title: s.name!,
+              title: subName,
               description: s.reason ?? '',
-              availableIngredients: [],
+              availableIngredients: [{ name: subName, quantity: 1, unit: 'unité' }],
               missingIngredients: [],
               instructions: [],
             };
             return (
               !recipeContainsAllergy(pseudo, prefs.allergies) &&
-              !recipeViolatesDiet(pseudo, prefs.diet)
+              !recipeViolatesDiet(pseudo, prefs.diet) &&
+              !recipeContainsUnsafeSafetyAdvice(pseudo) &&
+              !recipeUsesBlockedProduct(pseudo, prioritized, blockedProducts)
             );
           })
           .slice(0, 3)

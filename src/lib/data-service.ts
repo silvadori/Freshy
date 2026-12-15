@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -20,6 +21,10 @@ import type {
   ProductStatus,
   UserPreferences,
 } from '../types/freshy.ts';
+import {
+  normalizeProductSafetyFields,
+  reconcileProductSafetyUpdates,
+} from './expiration.ts';
 import { authFetch, db, handleFirestoreError, OperationType } from './firebase.ts';
 import {
   computeDueNotifications,
@@ -122,6 +127,10 @@ export async function syncScheduleWithServer(
             expirationDate: p.expirationDate,
             status: p.status,
             expirationType: p.expirationType,
+            storageLocation: p.storageLocation,
+            storageCondition: p.storageCondition,
+            packagingDamaged: p.packagingDamaged === true,
+            coldChainBroken: p.coldChainBroken === true,
           })),
         preferences: {
           notificationTime: prefs.notificationTime,
@@ -145,15 +154,27 @@ export async function flushPendingMutations(userId: string): Promise<number> {
   for (const mutation of pending) {
     try {
       if (mutation.type === 'create' && mutation.payload) {
-        const prod = mutation.payload as Product;
+        const prod = normalizeProductSafetyFields(mutation.payload as Product);
         if (prod.userId !== userId) continue;
         const ref = doc(db, 'products', prod.id);
         await setDoc(ref, sanitizeProductFirestorePayload(prod, true));
       } else if (mutation.type === 'update' && mutation.payload) {
         const ref = doc(db, 'products', mutation.productId);
-        const { id: _id, userId: _uid, createdAt: _c, ...rest } = mutation.payload;
+        const { id: _id, userId: _uid, createdAt: _c, ...rawRest } = mutation.payload;
+        const cleanPatch: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(rawRest)) {
+          if (v !== undefined) {
+            cleanPatch[k] = v;
+          }
+        }
+        if (
+          rawRest.ddmReviewedUsable === false &&
+          rawRest.ddmReviewedAt === undefined
+        ) {
+          cleanPatch.ddmReviewedAt = deleteField();
+        }
         await updateDoc(ref, {
-          ...rest,
+          ...cleanPatch,
           updatedAt: serverTimestamp(),
         });
       } else if (mutation.type === 'delete') {
@@ -229,7 +250,7 @@ export async function createProduct(
   input: ProductInput
 ): Promise<Product> {
   const nowIso = new Date().toISOString();
-  const product: Product = {
+  const product: Product = normalizeProductSafetyFields({
     id: generateId('prd'),
     userId,
     name: input.name.trim().slice(0, 120),
@@ -252,7 +273,7 @@ export async function createProduct(
     status: input.status ?? 'active',
     createdAt: nowIso,
     updatedAt: nowIso,
-  };
+  });
 
   await offlineStore.saveProduct(product);
 
@@ -287,8 +308,7 @@ export async function updateProductDetails(
   updates: Partial<ProductInput>
 ): Promise<Product> {
   const nowIso = new Date().toISOString();
-  const updated: Product = {
-    ...product,
+  const updated = reconcileProductSafetyUpdates(product, {
     ...updates,
     name: (updates.name ?? product.name).trim().slice(0, 120),
     quantity: Number(updates.quantity ?? product.quantity),
@@ -297,7 +317,7 @@ export async function updateProductDetails(
         ? updates.notes.trim() || undefined
         : product.notes,
     updatedAt: nowIso,
-  };
+  });
 
   await offlineStore.saveProduct(updated);
 
@@ -341,9 +361,13 @@ export async function updateProductDetails(
   }
   if (updated.ddmReviewedAt !== undefined) {
     patch.ddmReviewedAt = updated.ddmReviewedAt.slice(0, 64);
+  } else if (product.ddmReviewedAt !== undefined) {
+    patch.ddmReviewedAt = deleteField();
   }
   if (updated.notes !== undefined) {
     patch.notes = updated.notes.slice(0, 500);
+  } else if (product.notes !== undefined && updates.notes !== undefined) {
+    patch.notes = deleteField();
   }
 
   if (!isOnline()) {

@@ -17,7 +17,7 @@ import type {
   RecipePreferences,
 } from '../types/freshy.ts';
 import { UNIT_LABELS } from '../lib/categories.ts';
-import { calculateDaysRemaining } from '../lib/expiration.ts';
+import { assessProductSafety, calculateDaysRemaining } from '../lib/expiration.ts';
 import {
   buildInitialConsumptionSelections,
   scaleIngredientQuantity,
@@ -150,9 +150,16 @@ export function RecipeDetailModal({
       nextMissing.splice(substitutingTarget.index, 1);
     }
 
-    const matchedProduct = option.productId
+    const candidateProduct = option.productId
       ? products.find((p) => p.id === option.productId && p.status === 'active')
       : undefined;
+    const candidateSafety = candidateProduct ? assessProductSafety(candidateProduct) : null;
+    const isEligibleProduct =
+      Boolean(candidateProduct) &&
+      Boolean(candidateSafety?.canUseInRecipes) &&
+      (!candidateSafety?.isExpired || preferences.includeExpired);
+    const matchedProduct = isEligibleProduct ? candidateProduct : undefined;
+
     let matchedDays: number | undefined;
     if (matchedProduct) {
       try {
@@ -171,7 +178,7 @@ export function RecipeDetailModal({
       name: option.name,
       quantity: baseQty,
       unit: option.unit,
-      productId: matchedProduct?.id ?? option.productId,
+      productId: matchedProduct?.id,
       daysRemaining: matchedDays,
       isUrgent: typeof matchedDays === 'number' ? matchedDays <= 3 : false,
     };

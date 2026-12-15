@@ -110,6 +110,20 @@ export function resolvePackageStatus(
   return 'unknown';
 }
 
+export function hasStorageConditionMismatch(
+  product: Pick<Product, 'storageCondition' | 'storageLocation'>
+): boolean {
+  const explicit = product.storageCondition;
+  if (!explicit || explicit === 'unknown') return false;
+  if (explicit === 'refrigerator' && product.storageLocation === 'pantry') {
+    return true;
+  }
+  if (explicit === 'freezer' && product.storageLocation !== 'freezer') {
+    return true;
+  }
+  return false;
+}
+
 export type PostExpiryCategoryLabel =
   | 'DLC dépassée — Ne pas consommer'
   | 'DDM dépassée — Vérification nécessaire'
@@ -119,6 +133,7 @@ export interface ProductSafetyAssessment {
   expirationType: ExpirationType;
   postExpirationPolicy: PostExpirationPolicy;
   storageCondition: StorageCondition;
+  storageConditionMismatch: boolean;
   packageStatus: PackageStatus;
   packagingDamaged: boolean;
   coldChainBroken: boolean;
@@ -157,10 +172,11 @@ export function assessProductSafety(
     product.postExpirationPolicy
   );
   const storageCondition = resolveStorageCondition(product);
+  const storageConditionMismatch = hasStorageConditionMismatch(product);
   const packageStatus = resolvePackageStatus(product);
   const packagingDamaged = product.packagingDamaged === true;
   const coldChainBroken = product.coldChainBroken === true;
-  const hasIntegrityWarning = packagingDamaged || coldChainBroken;
+  const hasIntegrityWarning = packagingDamaged || coldChainBroken || storageConditionMismatch;
 
   let daysRemaining = 0;
   try {
@@ -198,21 +214,26 @@ export function assessProductSafety(
   let warningMessage: string | null = null;
   let mustDiscardRecommended = false;
 
-  if (hasIntegrityWarning) {
+  if (packagingDamaged || coldChainBroken) {
     warningSeverity = 'danger';
     mustDiscardRecommended = true;
     warningMessage =
       'Alerte sécurité : emballage abîmé, gonflé ou qui fuit, ou rupture de la chaîne du froid signalée. En cas de doute, jetez ce produit.';
+  } else if (storageConditionMismatch) {
+    warningSeverity = 'danger';
+    mustDiscardRecommended = true;
+    warningMessage =
+      'Alerte conservation : ce produit nécessite une conservation au frais ou au congélateur mais est rangé dans un emplacement inadapté. Par précaution, jetez ce produit en cas de doute.';
   } else if (isExpired && expirationType === 'use_by') {
     warningSeverity = 'danger';
     mustDiscardRecommended = true;
     warningMessage =
-      'DLC dépassée : ne consommez pas ce produit après la date limite indiquée.';
+      'Produit à ne pas consommer : DLC dépassée. Ne consommez pas ce produit après la date limite indiquée.';
   } else if (isExpired && expirationType === 'unknown') {
     warningSeverity = 'danger';
     mustDiscardRecommended = true;
     warningMessage =
-      'Date dépassée sans type précisé : ne supposez jamais que le produit est encore sûr après sa date.';
+      "Date dépassée sans type précisé : ne supposez jamais que le produit est encore sûr après sa date. Vérifiez les informations du produit sur l'emballage.";
   } else if (isExpired && expirationType === 'best_before') {
     if (postExpirationPolicy === 'never') {
       warningSeverity = 'danger';
@@ -251,6 +272,7 @@ export function assessProductSafety(
     expirationType,
     postExpirationPolicy,
     storageCondition,
+    storageConditionMismatch,
     packageStatus,
     packagingDamaged,
     coldChainBroken,
@@ -265,6 +287,91 @@ export function assessProductSafety(
     canUseInRecipes,
     mustDiscardRecommended,
   };
+}
+
+/**
+ * Normalizes post-expiration safety fields and strips ineligible DDM review approvals.
+ */
+export function normalizeProductSafetyFields(product: Product): Product {
+  const expirationType = resolveExpirationType(product);
+  const postExpirationPolicy = resolvePostExpirationPolicy(
+    expirationType,
+    product.postExpirationPolicy
+  );
+  const storageCondition = resolveStorageCondition(product);
+  const packageStatus = resolvePackageStatus(product);
+  const packagingDamaged = product.packagingDamaged === true;
+  const coldChainBroken = product.coldChainBroken === true;
+  const storageMismatch = hasStorageConditionMismatch({
+    storageCondition: product.storageCondition ?? storageCondition,
+    storageLocation: product.storageLocation,
+  });
+
+  const isEligibleForDdmReview =
+    expirationType === 'best_before' &&
+    postExpirationPolicy === 'check_before_consumption' &&
+    !packagingDamaged &&
+    !coldChainBroken &&
+    !storageMismatch;
+
+  const ddmReviewedUsable = isEligibleForDdmReview && product.ddmReviewedUsable === true;
+
+  return {
+    ...product,
+    expirationType,
+    postExpirationPolicy,
+    storageCondition,
+    packageStatus,
+    packagingDamaged,
+    coldChainBroken,
+    ddmReviewedUsable,
+    ddmReviewedAt: ddmReviewedUsable ? product.ddmReviewedAt : undefined,
+  };
+}
+
+/**
+ * Centralized update reconciliation that invalidates any prior DDM manual review
+ * whenever safety-relevant attributes change (date, type, policy, packaging, storage, damage, cold chain).
+ */
+export function reconcileProductSafetyUpdates(
+  existing: Product,
+  updates: Partial<Product>
+): Product {
+  const merged: Product = {
+    ...existing,
+    ...updates,
+  };
+
+  const prevExpType = resolveExpirationType(existing);
+  const nextExpType = resolveExpirationType(merged);
+  const prevPolicy = resolvePostExpirationPolicy(prevExpType, existing.postExpirationPolicy);
+  const nextPolicy = resolvePostExpirationPolicy(nextExpType, merged.postExpirationPolicy);
+  const prevPkg = resolvePackageStatus(existing);
+  const nextPkg = resolvePackageStatus(merged);
+  const prevStorageCond = resolveStorageCondition(existing);
+  const nextStorageCond = resolveStorageCondition(merged);
+
+  const criticalFieldChanged =
+    merged.expirationDate !== existing.expirationDate ||
+    nextExpType !== prevExpType ||
+    nextPolicy !== prevPolicy ||
+    nextPkg !== prevPkg ||
+    nextStorageCond !== prevStorageCond ||
+    merged.storageLocation !== existing.storageLocation ||
+    (merged.packagingDamaged === true && existing.packagingDamaged !== true) ||
+    (merged.coldChainBroken === true && existing.coldChainBroken !== true);
+
+  const normalized = normalizeProductSafetyFields(merged);
+
+  if (criticalFieldChanged) {
+    return {
+      ...normalized,
+      ddmReviewedUsable: false,
+      ddmReviewedAt: undefined,
+    };
+  }
+
+  return normalized;
 }
 
 /**

@@ -5,6 +5,7 @@ import type {
   UserPreferences,
 } from '../types/freshy.ts';
 import {
+  assessProductSafety,
   calculateDaysRemaining,
   getTodayDateString,
   resolveExpirationType,
@@ -92,10 +93,16 @@ function isPostExpiryNotificationType(type: NotificationType): boolean {
 }
 
 export function computeDueNotifications(
-  products: Pick<
+  products: (Pick<
     Product,
     'id' | 'userId' | 'name' | 'expirationDate' | 'status' | 'expirationType'
-  >[],
+  > &
+    Partial<
+      Pick<
+        Product,
+        'packagingDamaged' | 'coldChainBroken' | 'storageCondition' | 'storageLocation'
+      >
+    >)[],
   existingNotifications: Pick<
     AppNotification,
     'productId' | 'notificationType' | 'scheduledFor'
@@ -124,6 +131,42 @@ export function computeDueNotifications(
     try {
       daysRemaining = calculateDaysRemaining(product.expirationDate, todayStr);
     } catch {
+      continue;
+    }
+
+    const safety = assessProductSafety(
+      {
+        expirationDate: product.expirationDate,
+        status: product.status,
+        quantity: 1,
+        storageLocation: product.storageLocation ?? 'refrigerator',
+        expirationType: product.expirationType,
+        storageCondition: product.storageCondition,
+        packagingDamaged: product.packagingDamaged,
+        coldChainBroken: product.coldChainBroken,
+      },
+      todayStr
+    );
+
+    // Never prompt the user to consume a product with damaged packaging, broken cold chain, or unsafe storage
+    if (safety.hasIntegrityWarning) {
+      const safetyPostKey = `${product.id}__expired`;
+      if (existingPostExpiryKeys.has(safetyPostKey)) {
+        continue;
+      }
+      existingPostExpiryKeys.add(safetyPostKey);
+      due.push({
+        id: `${product.id}_safety_${todayStr}`,
+        userId: product.userId,
+        productId: product.id,
+        productName: product.name,
+        notificationType: 'expired',
+        title: 'Freshy — Alerte sécurité',
+        body: `Alerte sécurité pour ${product.name} : emballage abîmé, chaîne du froid rompue ou conservation inadaptée. Par précaution, jetez ce produit.`,
+        scheduledFor: todayStr,
+        sentAt: nowIso,
+        status: 'sent',
+      });
       continue;
     }
 

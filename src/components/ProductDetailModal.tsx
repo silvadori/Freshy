@@ -235,11 +235,34 @@ export function ProductDetailModal({
             </div>
             {safety.hasIntegrityWarning && (
               <div className="col-span-2 pt-2 border-t border-[#202923]/8 text-xs font-semibold text-[#C53030]">
-                {safety.packagingDamaged && 'Emballage abîmé, gonflé ou qui fuit'}
-                {safety.packagingDamaged && safety.coldChainBroken && ' · '}
-                {safety.coldChainBroken && 'Rupture de la chaîne du froid'}
+                {[
+                  safety.packagingDamaged ? 'Emballage abîmé, gonflé ou qui fuit' : null,
+                  safety.coldChainBroken ? 'Rupture de la chaîne du froid' : null,
+                  safety.storageConditionMismatch
+                    ? 'Emplacement incompatible avec la conservation requise'
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
               </div>
             )}
+            {safety.isExpired &&
+              safety.expirationType === 'best_before' &&
+              safety.postExpirationPolicy === 'check_before_consumption' &&
+              !safety.hasIntegrityWarning && (
+                <div className="col-span-2 pt-2 border-t border-[#202923]/8 flex items-center justify-between">
+                  <span className="text-xs text-[#7A847D]">Vérification DDM</span>
+                  <span
+                    className={`text-xs font-semibold ${
+                      safety.ddmReviewedUsable ? 'text-[#2E7D5B]' : 'text-[#B4690E]'
+                    }`}
+                  >
+                    {safety.ddmReviewedUsable
+                      ? 'Vérifié utilisable'
+                      : 'Vérification manuelle requise'}
+                  </span>
+                </div>
+              )}
             <div className="col-span-2 pt-2 border-t border-[#202923]/8 flex items-center justify-between">
               <span className="text-xs text-[#7A847D]">Statut de consommation</span>
               <span className="text-xs font-semibold text-[#202923]">{statusText}</span>
@@ -347,7 +370,13 @@ export function ProductDetailModal({
                   </button>
                 )}
 
-                <div className="grid grid-cols-2 gap-2.5">
+                <div
+                  className={
+                    !safety.mustDiscardRecommended
+                      ? 'grid grid-cols-2 gap-2.5'
+                      : 'grid grid-cols-1 gap-2.5'
+                  }
+                >
                   <button
                     type="button"
                     disabled={busy}
@@ -361,7 +390,7 @@ export function ProductDetailModal({
                     Modifier
                   </button>
 
-                  {!safety.mustDiscardRecommended ? (
+                  {!safety.mustDiscardRecommended && (
                     <button
                       type="button"
                       disabled={busy}
@@ -369,16 +398,6 @@ export function ProductDetailModal({
                       className="min-h-[44px] flex items-center justify-center gap-2 rounded-xl border border-[#202923]/14 bg-white text-[#7A847D] text-sm font-medium hover:bg-[#FDECEC] hover:text-[#C53030] transition-colors"
                     >
                       Marquer jeté
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleAction(() => onMarkConsumed(product))}
-                      className="min-h-[44px] flex items-center justify-center gap-2 rounded-xl border border-[#202923]/14 bg-white text-[#7A847D] text-sm font-medium hover:bg-[#F8F9F6] transition-colors"
-                    >
-                      <Check className="w-4 h-4" />
-                      Consommé
                     </button>
                   )}
                 </div>

@@ -1,6 +1,7 @@
 import { AlertTriangle, ArrowRight, ChefHat, Plus, ShoppingBasket } from 'lucide-react';
 import type { Product, StorageLocation } from '../types/freshy.ts';
 import {
+  assessProductSafety,
   calculateDaysRemaining,
   groupProductsForDashboard,
 } from '../lib/expiration.ts';
@@ -76,7 +77,11 @@ export function DashboardView({
   const soonTotalCount = groups.tomorrow.length + groups.within3Days.length;
   const expiringWithin3DaysCount =
     groups.today.length + groups.tomorrow.length + groups.within3Days.length;
-  const urgentTodayTomorrowProducts = [...groups.today, ...groups.tomorrow];
+  const safeTodayForBanner = groups.today.filter((p) => !assessProductSafety(p).mustDiscardRecommended);
+  const safeTomorrowForBanner = groups.tomorrow.filter(
+    (p) => !assessProductSafety(p).mustDiscardRecommended
+  );
+  const urgentTodayTomorrowProducts = [...safeTodayForBanner, ...safeTomorrowForBanner];
   const totalExpiringBanner = urgentTodayTomorrowProducts.length;
 
   const storageLocations: StorageLocation[] = ['refrigerator', 'freezer', 'pantry'];
@@ -168,10 +173,10 @@ export function DashboardView({
               {totalExpiringBanner} produit{totalExpiringBanner > 1 ? 's' : ''} à consommer très vite
             </div>
             <div className="text-xs text-[#202923]/80 mt-0.5 line-clamp-2">
-              {groups.today.length > 0 && (
+              {safeTodayForBanner.length > 0 && (
                 <span>
                   Aujourd'hui :{' '}
-                  {groups.today.map((p, idx) => (
+                  {safeTodayForBanner.map((p, idx) => (
                     <span key={p.id}>
                       {idx > 0 && ', '}
                       <strong className="font-bold text-[#202923]">{p.name}</strong>
@@ -179,13 +184,13 @@ export function DashboardView({
                   ))}
                 </span>
               )}
-              {groups.today.length > 0 && groups.tomorrow.length > 0 && (
+              {safeTodayForBanner.length > 0 && safeTomorrowForBanner.length > 0 && (
                 <span aria-hidden="true"> · </span>
               )}
-              {groups.tomorrow.length > 0 && (
+              {safeTomorrowForBanner.length > 0 && (
                 <span>
                   Demain :{' '}
-                  {groups.tomorrow.map((p, idx) => (
+                  {safeTomorrowForBanner.map((p, idx) => (
                     <span key={p.id}>
                       {idx > 0 && ', '}
                       <strong className="font-bold text-[#202923]">{p.name}</strong>

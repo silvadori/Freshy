@@ -179,18 +179,59 @@ describe('Phase 2 Recipe API Security, Validation & Rate Limiting', () => {
     });
     expect(badSubRes.status).toBe(400);
 
-    // 6. Spoofed userId on valid product must be rewritten to req.user.uid
+    // 6. Invalid post-expiration safety enums or non-boolean flags must return HTTP 400
+    const badSafetyEnumRes = await fetch(`${srv.baseUrl}/api/recipes/suggest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        products: [
+          {
+            ...makeProduct({ id: 'p_bad_enum', name: 'Lait' }),
+            expirationType: 'never_expires',
+          },
+        ],
+      }),
+    });
+    expect(badSafetyEnumRes.status).toBe(400);
+
+    const badSafetyBoolRes = await fetch(`${srv.baseUrl}/api/recipes/suggest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        products: [
+          {
+            ...makeProduct({ id: 'p_bad_bool', name: 'Yaourt' }),
+            packagingDamaged: 'yes',
+          },
+        ],
+      }),
+    });
+    expect(badSafetyBoolRes.status).toBe(400);
+
+    // 7. Spoofed userId and forged ddmReviewedUsable on DLC/damaged items must be neutralized
     const spoofedRes = await fetch(`${srv.baseUrl}/api/recipes/suggest`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        products: [makeProduct({ id: 'p1', name: 'Courgette', userId: 'victim_bob' })],
-        preferences: DEFAULT_RECIPE_PREFERENCES,
+        products: [
+          makeProduct({
+            id: 'p1',
+            name: 'Courgette',
+            userId: 'victim_bob',
+            expirationType: 'use_by',
+            ddmReviewedUsable: true,
+            ddmReviewedAt: '2026-12-15T08:00:00.000Z',
+          }),
+        ],
+        preferences: { ...DEFAULT_RECIPE_PREFERENCES, includeExpired: true },
       }),
     });
     expect(spoofedRes.status).toBe(200);
     expect(capturedProducts).toHaveLength(1);
     expect(capturedProducts[0].userId).toBe('uid_verified_alice');
+    expect(capturedProducts[0].ddmReviewedUsable).toBe(false);
+    expect(capturedProducts[0].ddmReviewedAt).toBeUndefined();
+    expect(capturedProducts[0].postExpirationPolicy).toBe('never');
   });
 
   it('enforces per-user rate limiting on AI routes and returns HTTP 429 with Retry-After', async () => {

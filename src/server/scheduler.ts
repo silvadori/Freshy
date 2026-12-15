@@ -7,7 +7,12 @@ import {
   type NotificationPreferenceFlags,
 } from '../lib/notifications-engine.ts';
 import { getTodayDateString } from '../lib/expiration.ts';
-import type { ExpirationType, NotificationType } from '../types/freshy.ts';
+import type {
+  ExpirationType,
+  NotificationType,
+  StorageCondition,
+  StorageLocation,
+} from '../types/freshy.ts';
 
 export interface PushSubscriptionPayload {
   endpoint: string;
@@ -22,6 +27,10 @@ export interface SyncedProductEntry {
   name: string;
   expirationDate: string;
   expirationType?: ExpirationType;
+  storageLocation?: StorageLocation;
+  storageCondition?: StorageCondition;
+  packagingDamaged?: boolean;
+  coldChainBroken?: boolean;
   status: 'active' | 'consumed' | 'discarded';
 }
 

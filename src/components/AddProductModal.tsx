@@ -17,9 +17,11 @@ import {
   DLC_VS_DDM_EXPLANATION,
   EXPIRATION_TYPE_LABELS,
   getTodayDateString,
+  hasStorageConditionMismatch,
   inferStorageConditionFromLocation,
   PACKAGE_STATUS_LABELS,
   POST_EXPIRATION_POLICY_LABELS,
+  reconcileProductSafetyUpdates,
   resolveExpirationType,
   resolvePackageStatus,
   resolvePostExpirationPolicy,
@@ -180,37 +182,37 @@ export function AddProductModal({
       postExpirationPolicy
     );
 
-    const canKeepExistingDdmReview =
-      Boolean(editingProduct?.ddmReviewedUsable) &&
-      expirationType === 'best_before' &&
-      effectivePolicy === 'check_before_consumption' &&
-      !packagingDamaged &&
-      !coldChainBroken &&
-      resolvePackageStatus(editingProduct!) === packageStatus;
+    const draftInput: ProductInput = {
+      name: name.trim(),
+      imageUrl,
+      categoryId,
+      expirationDate,
+      purchaseDate: purchaseDate || today,
+      quantity: parsedQty,
+      unit,
+      storageLocation,
+      expirationType,
+      postExpirationPolicy: effectivePolicy,
+      storageCondition,
+      packageStatus,
+      packagingDamaged,
+      coldChainBroken,
+      ddmReviewedUsable: editingProduct?.ddmReviewedUsable,
+      ddmReviewedAt: editingProduct?.ddmReviewedAt,
+      notes: notes.trim() || undefined,
+    };
+
+    const reconciled = editingProduct
+      ? reconcileProductSafetyUpdates(editingProduct, draftInput)
+      : draftInput;
 
     setSaving(true);
     try {
       await onSave(
         {
-          name: name.trim(),
-          imageUrl,
-          categoryId,
-          expirationDate,
-          purchaseDate: purchaseDate || today,
-          quantity: parsedQty,
-          unit,
-          storageLocation,
-          expirationType,
-          postExpirationPolicy: effectivePolicy,
-          storageCondition,
-          packageStatus,
-          packagingDamaged,
-          coldChainBroken,
-          ddmReviewedUsable: canKeepExistingDdmReview ? true : false,
-          ddmReviewedAt: canKeepExistingDdmReview
-            ? editingProduct?.ddmReviewedAt
-            : undefined,
-          notes: notes.trim() || undefined,
+          ...draftInput,
+          ddmReviewedUsable: reconciled.ddmReviewedUsable ?? false,
+          ddmReviewedAt: reconciled.ddmReviewedAt,
         },
         editingProduct?.id
       );
@@ -537,6 +539,15 @@ export function AddProductModal({
             <p className="text-[11px] text-[#7A847D] rounded-xl bg-[#F8F9F6] px-3 py-2 border border-[#202923]/8">
               L'ouverture d'un emballage ne prolonge jamais sa durée de consommation sûre.
             </p>
+          )}
+
+          {hasStorageConditionMismatch({ storageCondition, storageLocation }) && (
+            <div className="flex items-start gap-2 rounded-xl bg-[#FDECEC] border border-[#E45C5C]/30 px-3 py-2.5 text-xs text-[#C53030]">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                Attention : l'emplacement choisi ne correspond pas à la conservation requise ({STORAGE_CONDITION_LABELS[storageCondition]}). Un produit conservé hors du froid nécessaire peut présenter un risque sanitaire.
+              </span>
+            </div>
           )}
 
           {/* Safety Integrity Flags */}
