@@ -26,6 +26,8 @@ import {
   COMMON_PANTRY_STAPLES,
 } from '../lib/recipes-engine.ts';
 import { getRecipeProductImages, RECIPE_THEME_GRADIENTS } from '../lib/recipe-images.ts';
+import { AI_DISH_PHOTO_LABEL } from '../lib/recipe-image-service.ts';
+import { useRecipeDishImage } from '../hooks/useRecipeDishImage.ts';
 import { CategoryIcon } from './CategoryIcon.tsx';
 
 interface CookTodayViewProps {
@@ -48,12 +50,30 @@ interface CookTodayViewProps {
 
 function RecipeCardImage({ recipe, products }: { recipe: Recipe; products: Product[] }) {
   const [failed, setFailed] = useState(false);
+  const [dishFailed, setDishFailed] = useState(false);
+  const dishImage = useRecipeDishImage(recipe);
   const productImages = getRecipeProductImages(recipe, products);
   const gradient = RECIPE_THEME_GRADIENTS[recipe.imageTheme] ?? RECIPE_THEME_GRADIENTS.gratin;
   const ingredientNames = recipe.availableIngredients
     .filter((ing) => ing.productId)
     .map((ing) => ing.name)
     .slice(0, 4);
+
+  if (dishImage && !dishFailed) {
+    return (
+      <div className="relative h-full w-full">
+        <img
+          src={dishImage}
+          alt={`Photo du plat : ${recipe.title}`}
+          onError={() => setDishFailed(true)}
+          className="h-full w-full object-cover"
+        />
+        <span className="absolute bottom-2 left-2 rounded-lg bg-black/55 px-2 py-1 text-[11px] font-medium text-white">
+          {AI_DISH_PHOTO_LABEL}
+        </span>
+      </div>
+    );
+  }
 
   if (productImages.length > 0 && !failed) {
     return (

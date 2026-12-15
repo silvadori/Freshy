@@ -93,3 +93,10 @@ export const defaultAiRateLimiter = new SlidingWindowRateLimiter({
   windowMs: 10 * 60 * 1000, // 10 minutes
   maxRequests: 20,
 });
+
+// Photos de plats : 3 recettes par génération, cache agressif côté client et
+// serveur, plafond séparé pour ne pas bloquer les recettes texte.
+export const defaultRecipeImageRateLimiter = new SlidingWindowRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  maxRequests: 30,
+});

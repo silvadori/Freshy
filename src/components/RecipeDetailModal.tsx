@@ -27,6 +27,8 @@ import {
   type SubstitutionResult,
 } from '../lib/recipes-service.ts';
 import { getRecipeProductImages, RECIPE_THEME_GRADIENTS } from '../lib/recipe-images.ts';
+import { AI_DISH_PHOTO_LABEL } from '../lib/recipe-image-service.ts';
+import { useRecipeDishImage } from '../hooks/useRecipeDishImage.ts';
 
 interface RecipeDetailModalProps {
   recipe: Recipe | null;
@@ -55,6 +57,8 @@ export function RecipeDetailModal({
 }: RecipeDetailModalProps) {
   const [servings, setServings] = useState(2);
   const [imgFailed, setImgFailed] = useState(false);
+  const [dishFailed, setDishFailed] = useState(false);
+  const dishImage = useRecipeDishImage(recipe);
 
   // Ingredient substitution UI state
   const [substitutingTarget, setSubstitutingTarget] = useState<{
@@ -77,6 +81,7 @@ export function RecipeDetailModal({
     if (!recipe) return;
     setServings(recipe.servings || 2);
     setImgFailed(false);
+    setDishFailed(false);
     setSubstitutingTarget(null);
     setSubOptions([]);
     setShowConfirmPrep(false);
@@ -255,7 +260,14 @@ export function RecipeDetailModal({
       <div className="relative w-full sm:max-w-2xl max-h-[92vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl overflow-hidden">
         {/* Top Hero Photo */}
         <div className="relative h-52 sm:h-64 shrink-0 bg-[#F8F9F6] overflow-hidden">
-          {productImages.length > 0 && !imgFailed ? (
+          {dishImage && !dishFailed ? (
+            <img
+              src={dishImage}
+              alt={`Photo du plat : ${recipe.title}`}
+              onError={() => setDishFailed(true)}
+              className="h-full w-full object-cover"
+            />
+          ) : productImages.length > 0 && !imgFailed ? (
             <div className={`grid h-full w-full ${productImages.length > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
               {productImages.slice(0, 2).map((img) => (
                 <img
@@ -278,7 +290,7 @@ export function RecipeDetailModal({
               </span>
             </div>
           )}
-          {productImages.length > 0 && !imgFailed ? (
+          {(dishImage && !dishFailed) || (productImages.length > 0 && !imgFailed) ? (
             <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent" />
           ) : null}
 
@@ -305,8 +317,14 @@ export function RecipeDetailModal({
             </button>
           </div>
 
-          <div className={`absolute bottom-4 left-5 right-5 ${productImages.length > 0 && !imgFailed ? 'text-white' : 'text-[#202923]'}`}>
-            <div className={`text-xs font-medium flex items-center gap-2 ${productImages.length > 0 && !imgFailed ? 'text-white/85' : 'text-[#202923]/70'}`}>
+          {dishImage && !dishFailed ? (
+            <span className="absolute top-3 left-3 rounded-lg bg-black/55 px-2 py-1 text-[11px] font-medium text-white">
+              {AI_DISH_PHOTO_LABEL}
+            </span>
+          ) : null}
+
+          <div className={`absolute bottom-4 left-5 right-5 ${(dishImage && !dishFailed) || (productImages.length > 0 && !imgFailed) ? 'text-white' : 'text-[#202923]'}`}>
+            <div className={`text-xs font-medium flex items-center gap-2 ${(dishImage && !dishFailed) || (productImages.length > 0 && !imgFailed) ? 'text-white/85' : 'text-[#202923]/70'}`}>
               <span>{recipe.cuisine}</span>
               <span aria-hidden="true">·</span>
               <span>{recipe.difficulty}</span>

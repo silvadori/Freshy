@@ -9,12 +9,17 @@ import type { Product } from '../types/freshy.js';
 import {
   createRateLimitMiddleware,
   defaultAiRateLimiter,
+  defaultRecipeImageRateLimiter,
   type SlidingWindowRateLimiter,
 } from './rate-limiter.js';
 import {
   suggestIngredientSubstitutions,
   suggestRecipesFromInventory,
 } from './recipes.js';
+import {
+  generateRecipeDishImage,
+  type RecipeImageInput,
+} from './recipe-image.js';
 
 const VALID_CATEGORIES = new Set([
   'dairy',
@@ -332,11 +337,43 @@ export function validateSubstitutePayload(
   };
 }
 
+// Photo du plat : le client n'envoie que titre, ingrédients réels et cuisine.
+// Aucun prompt libre, le serveur construit le prompt image.
+export function validateRecipeImagePayload(
+  body: unknown
+): PayloadValidationResult<RecipeImageInput> {
+  if (!isPlainObject(body)) {
+    return { ok: false, error: 'Corps de requête JSON invalide.' };
+  }
+  const title = typeof body.title === 'string' ? body.title.trim() : '';
+  if (!title || title.length > 120) {
+    return { ok: false, error: 'Titre de recette invalide ou manquant.' };
+  }
+  if (!Array.isArray(body.ingredients)) {
+    return { ok: false, error: 'Le champ "ingredients" doit être un tableau.' };
+  }
+  const ingredients = body.ingredients
+    .filter((i): i is string => typeof i === 'string')
+    .map((i) => i.trim().slice(0, 80))
+    .filter(Boolean)
+    .slice(0, 12);
+  if (ingredients.length === 0) {
+    return { ok: false, error: 'Au moins un ingrédient est requis.' };
+  }
+  const cuisine =
+    typeof body.cuisine === 'string' && body.cuisine.trim()
+      ? body.cuisine.trim().slice(0, 40)
+      : undefined;
+  return { ok: true, data: { title, ingredients, cuisine } };
+}
+
 export interface RecipeRoutesDependencies {
   authMiddleware?: RequestHandler;
   rateLimiter?: SlidingWindowRateLimiter;
+  imageRateLimiter?: SlidingWindowRateLimiter;
   suggestFn?: typeof suggestRecipesFromInventory;
   substituteFn?: typeof suggestIngredientSubstitutions;
+  imageFn?: typeof generateRecipeDishImage;
 }
 
 export function registerRecipeRoutes(
@@ -349,8 +386,12 @@ export function registerRecipeRoutes(
   const rateLimitMiddleware = createRateLimitMiddleware(
     deps.rateLimiter ?? defaultAiRateLimiter
   );
+  const imageRateLimitMiddleware = createRateLimitMiddleware(
+    deps.imageRateLimiter ?? defaultRecipeImageRateLimiter
+  );
   const suggestFn = deps.suggestFn ?? suggestRecipesFromInventory;
   const substituteFn = deps.substituteFn ?? suggestIngredientSubstitutions;
+  const imageFn = deps.imageFn ?? generateRecipeDishImage;
 
   app.post(
     '/api/recipes/suggest',
@@ -402,6 +443,42 @@ export function registerRecipeRoutes(
       } catch (err) {
         console.error('Recipe substitution error:', err);
         res.status(500).json({ error: 'Impossible de trouver un remplacement pour le moment.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/recipes/image',
+    authMiddleware,
+    imageRateLimitMiddleware,
+    async (req: AuthRequest, res: Response) => {
+      const uid = req.user?.uid;
+      if (!uid) {
+        res.status(401).json({ error: 'Non autorisé.' });
+        return;
+      }
+      const validation = validateRecipeImagePayload(req.body);
+      if (!validation.ok || !validation.data) {
+        res.status(400).json({ error: validation.error || 'Requête invalide.' });
+        return;
+      }
+      try {
+        const image = await imageFn(validation.data);
+        if (!image) {
+          // Échec ou modèle indisponible : le client garde son en-tête actuel.
+          res.status(503).json({ error: 'Photo du plat indisponible pour le moment.' });
+          return;
+        }
+        res.setHeader('Cache-Control', 'private, max-age=86400');
+        res.json({
+          mimeType: image.mimeType,
+          dataBase64: image.dataBase64,
+          cached: image.cached,
+          aiGenerated: true,
+        });
+      } catch (err) {
+        console.error('Recipe image error:', err);
+        res.status(500).json({ error: 'Impossible de générer la photo du plat.' });
       }
     }
   );
