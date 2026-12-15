@@ -110535,6 +110535,8 @@ async function suggestIngredientSubstitutions(input) {
 }
 
 // src/server/recipe-image.ts
+var CLOUDFLARE_IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell";
+var CLOUDFLARE_IMAGE_STEPS = 4;
 var GEMINI_IMAGE_MODELS = [
   "gemini-3.1-flash-lite-image",
   "gemini-2.5-flash-image"
@@ -110564,12 +110566,20 @@ function recipeImageFingerprint(input) {
   for (let i2 = 0; i2 < normalized.length; i2++) {
     hash = (hash << 5) + hash + normalized.charCodeAt(i2) >>> 0;
   }
-  return `dish-v1-${hash.toString(36)}-${normalized.length}`;
+  return `dish-v2-${hash.toString(36)}-${normalized.length}`;
+}
+function recipeImageSeed(input) {
+  const fingerprint = recipeImageFingerprint(input);
+  let hash = 0;
+  for (let i2 = 0; i2 < fingerprint.length; i2++) {
+    hash = (hash << 5) - hash + fingerprint.charCodeAt(i2) >>> 0;
+  }
+  return hash % 999999999 + 1;
 }
 function buildRecipeImagePrompt(input) {
   const ingredients = input.ingredients.map((i2) => i2.trim()).filter(Boolean).slice(0, 12);
   return [
-    `Photographie culinaire r\xE9aliste du plat termin\xE9 : \xAB ${input.title.trim()} \xBB.`,
+    `Photographie culinaire r\xE9aliste, composition horizontale 4:3, du plat termin\xE9 : \xAB ${input.title.trim()} \xBB.`,
     `Le plat est pr\xE9par\xE9 uniquement avec ces ingr\xE9dients : ${ingredients.join(", ")}.`,
     input.cuisine?.trim() ? `Style de cuisine : ${input.cuisine.trim()}.` : "",
     "Pr\xE9sentation : une seule assiette app\xE9tissante du plat cuit et pr\xEAt \xE0 servir, vue l\xE9g\xE8rement plongeante, lumi\xE8re naturelle douce, table de cuisine simple en arri\xE8re-plan flou.",
@@ -110584,7 +110594,186 @@ function getGeminiClient2() {
     httpOptions: { headers: { "User-Agent": "freshy-server" } }
   });
 }
-async function generateRecipeDishImageWithReason(input, aiClient) {
+function cacheImage(key, image) {
+  if (imageCache.size >= IMAGE_CACHE_MAX_ENTRIES) {
+    imageCache.delete(imageCache.keys().next().value);
+  }
+  imageCache.set(key, { savedAt: Date.now(), image });
+}
+function sanitizeProviderMessage(message2, secrets) {
+  let safe = message2;
+  for (const secret of secrets) {
+    if (secret) safe = safe.split(secret).join("[masqu\xE9]");
+  }
+  return safe.slice(0, 300);
+}
+async function tryCloudflareImage(input, deps) {
+  const accountId = (deps.cloudflareAccountId !== void 0 ? deps.cloudflareAccountId : process.env.CLOUDFLARE_ACCOUNT_ID)?.trim();
+  const apiToken = (deps.cloudflareApiToken !== void 0 ? deps.cloudflareApiToken : process.env.CLOUDFLARE_API_TOKEN)?.trim();
+  if (!accountId || !apiToken) {
+    console.warn(JSON.stringify({
+      event: "recipe_image_failed",
+      provider: "cloudflare",
+      model: CLOUDFLARE_IMAGE_MODEL,
+      reason: "cloudflare_not_configured"
+    }));
+    return {
+      image: null,
+      reason: "cloudflare_not_configured",
+      model: CLOUDFLARE_IMAGE_MODEL,
+      provider: "cloudflare"
+    };
+  }
+  const fetchFn = deps.cloudflareFetch ?? ((url, init) => fetch(url, init));
+  const startedAt = Date.now();
+  try {
+    const response = await fetchFn(
+      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${CLOUDFLARE_IMAGE_MODEL}`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiToken}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          prompt: buildRecipeImagePrompt(input),
+          steps: CLOUDFLARE_IMAGE_STEPS,
+          seed: recipeImageSeed(input)
+        }),
+        signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS)
+      }
+    );
+    const contentType = response.headers.get("content-type") ?? "";
+    if (response.ok && contentType.startsWith("image/")) {
+      const mimeType = contentType.split(";")[0].trim().toLowerCase();
+      const bytes = Buffer.from(await response.arrayBuffer());
+      const dataBase64 = bytes.toString("base64");
+      if (ALLOWED_MIME_TYPES.has(mimeType) && dataBase64 && dataBase64.length <= MAX_IMAGE_BASE64_LENGTH) {
+        console.info(JSON.stringify({
+          event: "recipe_image_ok",
+          provider: "cloudflare",
+          model: CLOUDFLARE_IMAGE_MODEL,
+          ms: Date.now() - startedAt
+        }));
+        return {
+          image: { mimeType, dataBase64, cached: false },
+          model: CLOUDFLARE_IMAGE_MODEL,
+          provider: "cloudflare"
+        };
+      }
+    }
+    const payload = await response.json().catch(() => null);
+    if (response.ok && payload?.result?.image) {
+      const raw = payload.result.image.trim();
+      const dataUri = raw.match(/^data:(image\/(?:png|jpeg|webp));base64,(.+)$/s);
+      const mimeType = dataUri?.[1] ?? "image/jpeg";
+      const dataBase64 = (dataUri?.[2] ?? raw).replace(/\s/g, "");
+      if (dataBase64 && dataBase64.length <= MAX_IMAGE_BASE64_LENGTH) {
+        console.info(JSON.stringify({
+          event: "recipe_image_ok",
+          provider: "cloudflare",
+          model: CLOUDFLARE_IMAGE_MODEL,
+          ms: Date.now() - startedAt
+        }));
+        return {
+          image: { mimeType, dataBase64, cached: false },
+          model: CLOUDFLARE_IMAGE_MODEL,
+          provider: "cloudflare"
+        };
+      }
+    }
+    const providerMessage = sanitizeProviderMessage(
+      payload?.errors?.map((e2) => e2.message ?? "").filter(Boolean).join(" ; ") || `HTTP ${response.status}`,
+      [apiToken, accountId]
+    );
+    let reason = "cloudflare_unavailable";
+    if (response.status === 401 || response.status === 403) reason = "cloudflare_auth";
+    else if (response.status === 429 || /quota|neuron|limit|rate/i.test(providerMessage)) reason = "cloudflare_quota";
+    else if (response.ok) reason = "no_image_returned";
+    console.warn(JSON.stringify({
+      event: "recipe_image_failed",
+      provider: "cloudflare",
+      model: CLOUDFLARE_IMAGE_MODEL,
+      reason,
+      status: response.status,
+      message: providerMessage
+    }));
+    return { image: null, reason, model: CLOUDFLARE_IMAGE_MODEL, provider: "cloudflare" };
+  } catch (err) {
+    const classified = classifyImageError(err);
+    const reason = classified === "timeout" ? "timeout" : "cloudflare_unavailable";
+    const message2 = sanitizeProviderMessage(
+      err instanceof Error ? err.message : String(err),
+      [apiToken, accountId]
+    );
+    console.warn(JSON.stringify({
+      event: "recipe_image_failed",
+      provider: "cloudflare",
+      model: CLOUDFLARE_IMAGE_MODEL,
+      reason,
+      message: message2
+    }));
+    return { image: null, reason, model: CLOUDFLARE_IMAGE_MODEL, provider: "cloudflare" };
+  }
+}
+async function tryGeminiImage(input, ai) {
+  let lastReason = "no_image_returned";
+  let lastModel = GEMINI_IMAGE_MODEL;
+  for (const model of GEMINI_IMAGE_MODELS) {
+    lastModel = model;
+    try {
+      const startedAt = Date.now();
+      const response = await ai.models.generateContent({
+        model,
+        contents: buildRecipeImagePrompt(input),
+        config: {
+          responseModalities: [Modality.IMAGE],
+          // Pas d'imageSize : gemini-2.5-flash-image le refuse.
+          imageConfig: { aspectRatio: "4:3" },
+          abortSignal: AbortSignal.timeout(IMAGE_TIMEOUT_MS)
+        }
+      });
+      const parts = response.candidates?.[0]?.content?.parts ?? [];
+      for (const part of parts) {
+        const mimeType = part.inlineData?.mimeType ?? "";
+        const data = part.inlineData?.data ?? "";
+        if (!ALLOWED_MIME_TYPES.has(mimeType)) continue;
+        if (!data || data.length > MAX_IMAGE_BASE64_LENGTH) continue;
+        console.info(JSON.stringify({
+          event: "recipe_image_ok",
+          provider: "gemini",
+          model,
+          ms: Date.now() - startedAt
+        }));
+        return {
+          image: { mimeType, dataBase64: data, cached: false },
+          model,
+          provider: "gemini"
+        };
+      }
+      lastReason = "no_image_returned";
+      console.warn(JSON.stringify({
+        event: "recipe_image_failed",
+        provider: "gemini",
+        model,
+        reason: lastReason
+      }));
+    } catch (err) {
+      lastReason = classifyImageError(err);
+      const message2 = err instanceof Error ? err.message.slice(0, 300) : String(err).slice(0, 300);
+      console.warn(JSON.stringify({
+        event: "recipe_image_failed",
+        provider: "gemini",
+        model,
+        reason: lastReason,
+        message: message2
+      }));
+      if (lastReason === "quota_or_billing" || lastReason === "timeout") break;
+    }
+  }
+  return { image: null, reason: lastReason, model: lastModel, provider: "gemini" };
+}
+async function generateRecipeDishImageWithReason(input, aiClient, deps = {}) {
   const key = recipeImageFingerprint(input);
   const cached = imageCache.get(key);
   if (cached && Date.now() - cached.savedAt < IMAGE_CACHE_TTL_MS) {
@@ -110592,60 +110781,32 @@ async function generateRecipeDishImageWithReason(input, aiClient) {
   }
   const inFlight = inFlightImages.get(key);
   if (inFlight) return inFlight;
-  const ai = aiClient !== void 0 ? aiClient : getGeminiClient2();
-  if (!ai) {
-    console.warn(JSON.stringify({ event: "recipe_image_failed", reason: "no_api_key" }));
-    return { image: null, reason: "no_api_key" };
-  }
   const task = (async () => {
-    let lastReason = "no_image_returned";
     try {
-      for (const model of GEMINI_IMAGE_MODELS) {
-        try {
-          const startedAt = Date.now();
-          const response = await ai.models.generateContent({
-            model,
-            contents: buildRecipeImagePrompt(input),
-            config: {
-              responseModalities: [Modality.IMAGE],
-              // Pas d'imageSize : gemini-2.5-flash-image le refuse.
-              imageConfig: { aspectRatio: "4:3" },
-              abortSignal: AbortSignal.timeout(IMAGE_TIMEOUT_MS)
-            }
-          });
-          const parts = response.candidates?.[0]?.content?.parts ?? [];
-          for (const part of parts) {
-            const mimeType = part.inlineData?.mimeType ?? "";
-            const data = part.inlineData?.data ?? "";
-            if (!ALLOWED_MIME_TYPES.has(mimeType)) continue;
-            if (!data || data.length > MAX_IMAGE_BASE64_LENGTH) continue;
-            const image = { mimeType, dataBase64: data, cached: false };
-            if (imageCache.size >= IMAGE_CACHE_MAX_ENTRIES) {
-              imageCache.delete(imageCache.keys().next().value);
-            }
-            imageCache.set(key, { savedAt: Date.now(), image });
-            console.info(JSON.stringify({
-              event: "recipe_image_ok",
-              model,
-              ms: Date.now() - startedAt
-            }));
-            return { image, model };
-          }
-          lastReason = "no_image_returned";
-          console.warn(JSON.stringify({ event: "recipe_image_failed", model, reason: lastReason }));
-        } catch (err) {
-          lastReason = classifyImageError(err);
-          const message2 = err instanceof Error ? err.message.slice(0, 300) : String(err).slice(0, 300);
-          console.warn(JSON.stringify({
-            event: "recipe_image_failed",
-            model,
-            reason: lastReason,
-            message: message2
-          }));
-          if (lastReason === "quota_or_billing" || lastReason === "timeout") break;
-        }
+      const cloudflare = await tryCloudflareImage(input, deps);
+      if (cloudflare.image) {
+        cacheImage(key, cloudflare.image);
+        return { image: cloudflare.image, model: cloudflare.model, provider: "cloudflare" };
       }
-      return { image: null, reason: lastReason };
+      const ai = deps.geminiClient !== void 0 ? deps.geminiClient : aiClient !== void 0 ? aiClient : getGeminiClient2();
+      if (!ai) {
+        const reason = cloudflare.reason && cloudflare.reason !== "cloudflare_not_configured" ? cloudflare.reason : cloudflare.reason === "cloudflare_not_configured" ? "cloudflare_not_configured" : "no_api_key";
+        return { image: null, reason, model: cloudflare.model, provider: "cloudflare" };
+      }
+      const gemini = await tryGeminiImage(input, ai);
+      if (gemini.image) {
+        cacheImage(key, gemini.image);
+        return { image: gemini.image, model: gemini.model, provider: "gemini" };
+      }
+      if (cloudflare.reason && cloudflare.reason !== "cloudflare_not_configured") {
+        return {
+          image: null,
+          reason: cloudflare.reason,
+          model: cloudflare.model,
+          provider: "cloudflare"
+        };
+      }
+      return { image: null, reason: gemini.reason, model: gemini.model, provider: "gemini" };
     } finally {
       inFlightImages.delete(key);
     }

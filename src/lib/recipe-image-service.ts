@@ -7,7 +7,7 @@ import { authFetch } from './firebase.ts';
 // silencieux sur l'en-tête actuel.
 export const AI_DISH_PHOTO_LABEL = 'Photo générée par IA';
 
-const IMAGE_CACHE_NAME = 'freshy-recipe-dish-images-v1';
+const IMAGE_CACHE_NAME = 'freshy-recipe-dish-images-v2';
 const CLIENT_IMAGE_TIMEOUT_MS = 60_000;
 
 const memoryCache = new Map<string, string>();
@@ -26,7 +26,7 @@ export function recipeDishImageKey(recipe: Pick<Recipe, 'title' | 'cuisine' | 'a
   for (let i = 0; i < normalized.length; i++) {
     hash = ((hash << 5) + hash + normalized.charCodeAt(i)) >>> 0;
   }
-  return `dish-v1-${hash.toString(36)}-${normalized.length}`;
+  return `dish-v2-${hash.toString(36)}-${normalized.length}`;
 }
 
 function cacheRequest(key: string): Request {

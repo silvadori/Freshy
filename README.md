@@ -11,7 +11,7 @@ On achète, on range, on oublie. Les produits dépassent leur date au fond du r�
 - **Inventaire par lieu de stockage** : réfrigérateur, congélateur, placard, avec catégories, quantités et unités.
 - **Suivi des dates sérieux** : distinction DLC (date limite de consommation) et DDM (date de durabilité minimale), emballage ouvert ou abîmé, chaîne du froid rompue, et recommandations adaptées au niveau de risque.
 - **Alertes d'expiration** : rappels à J-3, J-1 et le jour J, dans l'application et par notifications push Web.
-- **Recettes anti-gaspi** : propositions à partir des produits qui périment en premier, avec préférences de cuisine (marocaine, méditerranéenne, internationale), régime, allergies strictement exclues, temps de préparation et nombre de personnes. Un moteur local fonctionne sans IA, et Gemini peut générer des recettes sur mesure côté serveur, avec une photo du plat proposé générée par IA (mention « Photo générée par IA », chargée après l'affichage et mise en cache par recette).
+- **Recettes anti-gaspi** : propositions à partir des produits qui périment en premier, avec préférences de cuisine (marocaine, méditerranéenne, internationale), régime, allergies strictement exclues, temps de préparation et nombre de personnes. Un moteur local fonctionne sans IA, et Gemini peut générer des recettes sur mesure côté serveur, avec une photo du plat proposé générée par IA via Cloudflare Workers AI gratuit, modèle FLUX.1 schnell, repli Gemini Image si configuré (mention « Photo générée par IA », chargée après l'affichage et mise en cache par recette).
 - **Ajout par caméra** : scan du code-barres avec recherche du produit dans Open Food Facts (nom, catégorie, image), et lecture de la date de péremption sur l'étiquette par OCR local, dans le navigateur. Les informations préremplies restent toujours modifiables avant enregistrement.
 - **Compte obligatoire** : connexion Google requise pour utiliser Freshy, synchronisation cloud entre appareils. Les produits éventuellement enregistrés localement sur l'appareil sont rattachés au compte à la première connexion.
 - **Hors-ligne** : PWA installable, une session déjà connectée reste utilisable sans réseau, inventaire en cache consultable, modifications mises en file et synchronisées au retour du réseau.
@@ -24,7 +24,7 @@ On achète, on range, on oublie. Les produits dépassent leur date au fond du r�
 | Interface | React 19, TypeScript, Vite, Tailwind CSS |
 | Serveur | Express, Node.js |
 | Données et comptes | Firebase Authentication, Cloud Firestore |
-| Recettes IA | Google Gemini, appelé uniquement côté serveur |
+| Recettes IA | Google Gemini pour le texte, Cloudflare Workers AI FLUX.1 schnell pour la photo du plat, appelés uniquement côté serveur |
 | Notifications | Web Push (VAPID), planification par cron |
 | PWA | vite-plugin-pwa, Workbox |
 | Tests | Vitest |
@@ -50,6 +50,7 @@ L'application démarre sur http://localhost:3000.
 | Variable | Rôle |
 | --- | --- |
 | `GEMINI_API_KEY` | Clé API Google Gemini, utilisée côté serveur pour les recettes IA |
+| `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN` | Compte et jeton Cloudflare Workers AI, utilisés côté serveur pour la photo du plat, plan gratuit 10 000 neurones par jour |
 | `APP_URL` | URL publique de l'application déployée |
 | `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` | Clés Web Push, à générer avec `npx web-push generate-vapid-keys` |
 | `VAPID_SUBJECT` | Contact des notifications push, au format `mailto:...` |
@@ -87,7 +88,7 @@ firestore.rules Règles de sécurité Firestore
 
 Le projet se déploie sur Vercel : l'installation et le build utilisent bun (bun.lock), le front Vite est servi depuis `dist/`, les routes `/api/*` sont servies par la fonction serverless `api/index.mjs`, bundle esbuild ESM de la même application Express que le serveur local. Après toute modification du code serveur, régénérer le bundle avec `bun run build:api` et committer le fichier, et un cron Vercel quotidien appelle `/api/cron/check-expirations` à 08:00 UTC. Vercel authentifie cet appel avec l'en-tête `Authorization: Bearer $CRON_SECRET` dès que la variable `CRON_SECRET` est définie dans le projet.
 
-Variables à définir dans Vercel (Production) pour activer toutes les fonctions : `GEMINI_API_KEY` pour les recettes IA, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` et `VAPID_SUBJECT` pour les notifications push, `CRON_SECRET` pour le cron. Sans elles, l'application démarre quand même : les recettes retombent sur le moteur local et le push est désactivé proprement.
+Variables à définir dans Vercel (Production, Preview, Development) pour activer toutes les fonctions : `GEMINI_API_KEY` pour les recettes IA, `CLOUDFLARE_ACCOUNT_ID` et `CLOUDFLARE_API_TOKEN` pour la photo du plat gratuite, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` et `VAPID_SUBJECT` pour les notifications push, `CRON_SECRET` pour le cron. Sans elles, l'application démarre quand même : les recettes retombent sur le moteur local, la photo du plat retombe sur l'en-tête produits et le push est désactivé proprement.
 
 Limite connue : l'état du scheduler push (abonnements et produits synchronisés) est stocké dans un fichier, éphémère en serverless. Les rappels push ne sont donc pas fiables en production tant que cet état n'est pas déplacé dans Firestore. Le cron quotidien est limité par le plan Hobby de Vercel.
 
@@ -95,7 +96,7 @@ Limite connue : l'état du scheduler push (abonnements et produits synchronisés
 
 - Règles Firestore fermées par défaut, accès limité au propriétaire, e-mail vérifié exigé.
 - Jeton Firebase validé côté serveur sur chaque endpoint protégé.
-- Clé Gemini jamais exposée au navigateur, entrées validées et bornées, limitation de débit sur les routes IA.
+- Clés Gemini et Cloudflare jamais exposées au navigateur, entrées validées et bornées, limitation de débit sur les routes IA.
 - Endpoints push validés, secret cron comparé en temps constant.
 
 ## État du projet
