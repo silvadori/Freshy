@@ -1,0 +1,6 @@
+{
+  "name": "Freshy",
+  "description": "Suivi intelligent de dates de péremption et gestion anti-gaspillage alimentaire.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

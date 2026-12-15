@@ -1,0 +1,715 @@
+import type {
+  IngredientConsumptionSelection,
+  PrioritizedIngredient,
+  Product,
+  Recipe,
+  RecipeDifficulty,
+  RecipeImageTheme,
+  RecipeIngredient,
+  RecipePreferences,
+} from '../types/freshy.ts';
+import { calculateDaysRemaining, getTodayDateString } from './expiration.ts';
+
+export const DEFAULT_RECIPE_PREFERENCES: RecipePreferences = {
+  cuisine: 'all',
+  diet: '',
+  allergies: [],
+  pantryStaples: [],
+  maxPrepMinutes: null,
+  difficulty: 'all',
+  servings: 2,
+  includeExpired: false,
+};
+
+export const COMMON_PANTRY_STAPLES = [
+  "Huile d'olive",
+  'Sel',
+  'Poivre',
+  'Ail',
+  'Oignon',
+  'Épices (cumin, paprika)',
+  'Herbes de Provence',
+  'Beurre',
+];
+
+export const COMMON_ALLERGIES = [
+  'Gluten',
+  'Lactose',
+  'Œufs',
+  'Arachides',
+  'Fruits à coque',
+  'Poisson',
+  'Crustacés',
+  'Soja',
+];
+
+const ALLERGY_SYNONYMS: Record<string, string[]> = {
+  gluten: ['gluten', 'blé', 'ble', 'farine', 'pain', 'pates', 'pâtes', 'semoule', 'boulgour', 'couscous', 'brioche', 'toast'],
+  lactose: ['lactose', 'lait', 'yaourt', 'yogourt', 'fromage', 'beurre', 'creme', 'crème', 'mozzarella', 'gruyere', 'gruyère', 'parmesan'],
+  oeufs: ['oeuf', 'oeufs', 'œuf', 'œufs', 'omelette', 'mayonnaise'],
+  arachides: ['arachide', 'arachides', 'cacahuete', 'cacahuète', 'cacahuetes', 'cacahuètes'],
+  'fruits a coque': ['noix', 'noisette', 'amande', 'pistache', 'cajou', 'granola'],
+  poisson: ['poisson', 'saumon', 'thon', 'cabillaud', 'sardine', 'maquereau', 'truite'],
+  crustaces: ['crustace', 'crustacé', 'crevette', 'crabe', 'homard', 'moule', 'fruits de mer'],
+  soja: ['soja', 'tofu', 'edamame'],
+};
+
+export function normalizeFoodText(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/œ/g, 'oe')
+    .replace(/æ/g, 'ae')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s']/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function singularizeFrenchWord(word: string): string {
+  if (word.length <= 3) return word;
+  if (word.endsWith('aux') && word.length > 4) return `${word.slice(0, -3)}al`;
+  if (word.endsWith('s') || word.endsWith('x')) return word.slice(0, -1);
+  return word;
+}
+
+const STOP_WORDS = new Set([
+  'de', 'du', 'des', 'le', 'la', 'les', 'un', 'une', 'au', 'aux', 'et', 'en',
+  'frais', 'fraiche', 'bio', 'nature', 'fermier', 'fermiers', 'artisanal',
+  'artisanale', 'entier', 'entiere', 'demi', 'petit', 'petite', 'grand', 'grande',
+  'filet', 'tranche', 'tranches', 'barquette', 'bouteille', 'paquet', 'pot',
+]);
+
+function extractSignificantTokens(value: string): string[] {
+  return normalizeFoodText(value)
+    .split(' ')
+    .map(singularizeFrenchWord)
+    .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
+}
+
+export function matchesIngredientName(candidateName: string, targetName: string): boolean {
+  const normA = normalizeFoodText(candidateName);
+  const normB = normalizeFoodText(targetName);
+  if (!normA || !normB) return false;
+  if (normA === normB) return true;
+  if (normA.includes(normB) || normB.includes(normA)) {
+    const shorter = Math.min(normA.length, normB.length);
+    if (shorter >= 4) return true;
+  }
+
+  const tokensA = extractSignificantTokens(candidateName);
+  const tokensB = extractSignificantTokens(targetName);
+  if (tokensA.length === 0 || tokensB.length === 0) return false;
+
+  return tokensA.some((ta) =>
+    tokensB.some((tb) => ta === tb || (ta.length >= 4 && tb.length >= 4 && (ta.includes(tb) || tb.includes(ta))))
+  );
+}
+
+export function prioritizeActiveIngredients(
+  products: Product[],
+  options: { todayDateStr?: string; includeExpired?: boolean } = {}
+): PrioritizedIngredient[] {
+  const todayStr = options.todayDateStr ?? getTodayDateString();
+  const includeExpired = options.includeExpired === true;
+
+  const list: PrioritizedIngredient[] = [];
+  for (const product of products) {
+    if (product.status !== 'active' || product.quantity <= 0) continue;
+    let daysRemaining: number;
+    try {
+      daysRemaining = calculateDaysRemaining(product.expirationDate, todayStr);
+    } catch {
+      continue;
+    }
+
+    if (daysRemaining < 0 && !includeExpired) continue;
+
+    let urgencyTier: 1 | 2 | 3 | 4 = 4;
+    let urgencyLabel = `Dans ${daysRemaining} jours`;
+
+    if (daysRemaining < 0) {
+      urgencyTier = 1;
+      const overdue = Math.abs(daysRemaining);
+      urgencyLabel = overdue === 1 ? 'Expiré (-1j)' : `Expiré (-${overdue}j)`;
+    } else if (daysRemaining === 0) {
+      urgencyTier = 1;
+      urgencyLabel = "Expire aujourd'hui";
+    } else if (daysRemaining === 1) {
+      urgencyTier = 2;
+      urgencyLabel = 'Expire demain';
+    } else if (daysRemaining <= 3) {
+      urgencyTier = 3;
+      urgencyLabel = `Dans ${daysRemaining} jours`;
+    }
+
+    list.push({
+      product,
+      daysRemaining,
+      urgencyTier,
+      urgencyLabel,
+    });
+  }
+
+  return list.sort((a, b) => {
+    if (a.urgencyTier !== b.urgencyTier) return a.urgencyTier - b.urgencyTier;
+    if (a.daysRemaining !== b.daysRemaining) return a.daysRemaining - b.daysRemaining;
+    return a.product.name.localeCompare(b.product.name, 'fr');
+  });
+}
+
+export function recipeContainsAllergy(
+  recipe: Pick<Recipe, 'title' | 'description' | 'availableIngredients' | 'missingIngredients' | 'instructions'>,
+  allergies: string[]
+): boolean {
+  if (!allergies || allergies.length === 0) return false;
+
+  const corpus = normalizeFoodText(
+    [
+      recipe.title,
+      recipe.description,
+      ...recipe.availableIngredients.map((i) => i.name),
+      ...recipe.missingIngredients.map((i) => i.name),
+      ...recipe.instructions,
+    ].join(' ')
+  );
+
+  for (const rawAllergy of allergies) {
+    const normAllergy = normalizeFoodText(rawAllergy);
+    if (!normAllergy) continue;
+    const expanded = ALLERGY_SYNONYMS[normAllergy] ?? [normAllergy, singularizeFrenchWord(normAllergy)];
+    for (const term of expanded) {
+      const normTerm = normalizeFoodText(term);
+      if (!normTerm) continue;
+      const regex = new RegExp(`(^|\\s)${normTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(s|x)?(\\s|$)`, 'i');
+      if (regex.test(corpus)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+function clampPositiveNumber(val: unknown, fallback: number): number {
+  const num = Number(val);
+  if (!Number.isFinite(num) || num <= 0) return fallback;
+  return Math.round(num * 10) / 10;
+}
+
+function normalizeDifficulty(val: unknown): RecipeDifficulty {
+  const s = typeof val === 'string' ? normalizeFoodText(val) : '';
+  if (s.includes('difficile')) return 'Difficile';
+  if (s.includes('moyen')) return 'Moyen';
+  return 'Facile';
+}
+
+function inferImageTheme(title: string, cuisine: string, rawTheme?: unknown): RecipeImageTheme {
+  const validThemes: RecipeImageTheme[] = ['gratin', 'tajine', 'saumon', 'omelette', 'bol_sucre'];
+  if (typeof rawTheme === 'string' && validThemes.includes(rawTheme as RecipeImageTheme)) {
+    return rawTheme as RecipeImageTheme;
+  }
+  const text = normalizeFoodText(`${title} ${cuisine}`);
+  if (text.includes('tajine') || text.includes('maroc') || text.includes('couscous')) return 'tajine';
+  if (text.includes('saumon') || text.includes('poisson') || text.includes('cabillaud')) return 'saumon';
+  if (text.includes('omelette') || text.includes('oeuf') || text.includes('pain perdu') || text.includes('tartine')) return 'omelette';
+  if (text.includes('yaourt') || text.includes('fraise') || text.includes('fruit') || text.includes('bol') || text.includes('dessert') || text.includes('smoothie')) return 'bol_sucre';
+  return 'gratin';
+}
+
+function findMatchingInventoryItem(
+  ingredientName: string,
+  prioritized: PrioritizedIngredient[]
+): PrioritizedIngredient | undefined {
+  return prioritized.find((item) => matchesIngredientName(ingredientName, item.product.name));
+}
+
+function matchesPantryStaple(ingredientName: string, pantryStaples: string[]): boolean {
+  if (!pantryStaples || pantryStaples.length === 0) return false;
+  return pantryStaples.some((staple) => matchesIngredientName(ingredientName, staple));
+}
+
+export interface RawRecipeCandidate {
+  id?: unknown;
+  title?: unknown;
+  description?: unknown;
+  cuisine?: unknown;
+  prepTimeMinutes?: unknown;
+  cookTimeMinutes?: unknown;
+  difficulty?: unknown;
+  servings?: unknown;
+  imageTheme?: unknown;
+  availableIngredients?: Array<{ name?: unknown; quantity?: unknown; unit?: unknown }>;
+  missingIngredients?: Array<{ name?: unknown; quantity?: unknown; unit?: unknown }>;
+  instructions?: unknown[];
+}
+
+export function validateAndNormalizeRecipes(
+  candidates: RawRecipeCandidate[],
+  prioritized: PrioritizedIngredient[],
+  prefs: RecipePreferences
+): Recipe[] {
+  const results: Recipe[] = [];
+  const seenTitles = new Set<string>();
+
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const raw = candidates[idx];
+    if (!raw || typeof raw.title !== 'string' || !raw.title.trim()) continue;
+    const title = raw.title.trim().slice(0, 120);
+    const titleKey = normalizeFoodText(title);
+    if (seenTitles.has(titleKey)) continue;
+
+    const rawAvailable = Array.isArray(raw.availableIngredients) ? raw.availableIngredients : [];
+    const rawMissing = Array.isArray(raw.missingIngredients) ? raw.missingIngredients : [];
+
+    const availableMap = new Map<string, RecipeIngredient>();
+    const missingMap = new Map<string, RecipeIngredient>();
+
+    // Inspect both arrays against actual user inventory and declared pantry staples
+    const combinedRaw = [...rawAvailable, ...rawMissing];
+    for (const item of combinedRaw) {
+      if (!item || typeof item.name !== 'string' || !item.name.trim()) continue;
+      const cleanName = item.name.trim().slice(0, 80);
+      const key = normalizeFoodText(cleanName);
+      if (!key) continue;
+
+      const matched = findMatchingInventoryItem(cleanName, prioritized);
+      const qty = clampPositiveNumber(item.quantity, matched ? Math.min(matched.product.quantity, 1) : 1);
+      const unit =
+        typeof item.unit === 'string' && item.unit.trim()
+          ? item.unit.trim().slice(0, 24)
+          : matched?.product.unit ?? 'unité';
+
+      if (matched) {
+        if (!availableMap.has(key)) {
+          availableMap.set(key, {
+            name: cleanName,
+            quantity: qty,
+            unit,
+            productId: matched.product.id,
+            daysRemaining: matched.daysRemaining,
+            isUrgent: matched.daysRemaining <= 3,
+          });
+        }
+        missingMap.delete(key);
+      } else if (matchesPantryStaple(cleanName, prefs.pantryStaples)) {
+        if (!availableMap.has(key)) {
+          availableMap.set(key, {
+            name: cleanName,
+            quantity: qty,
+            unit,
+            isPantryStaple: true,
+            isUrgent: false,
+          });
+        }
+        missingMap.delete(key);
+      } else if (!availableMap.has(key) && !missingMap.has(key)) {
+        missingMap.set(key, {
+          name: cleanName,
+          quantity: qty,
+          unit,
+        });
+      }
+    }
+
+    const availableIngredients = Array.from(availableMap.values());
+    const missingIngredients = Array.from(missingMap.values());
+
+    // Must use at least one real product from inventory when inventory is non-empty
+    const usesRealInventory = availableIngredients.some((ing) => Boolean(ing.productId));
+    if (prioritized.length > 0 && !usesRealInventory) continue;
+
+    const instructions = Array.isArray(raw.instructions)
+      ? raw.instructions
+          .filter((step): step is string => typeof step === 'string' && step.trim().length > 0)
+          .map((s) => s.trim().slice(0, 400))
+      : [];
+
+    if (instructions.length === 0) continue;
+
+    const cuisine =
+      typeof raw.cuisine === 'string' && raw.cuisine.trim()
+        ? raw.cuisine.trim().slice(0, 40)
+        : prefs.cuisine !== 'all'
+          ? prefs.cuisine
+          : 'Méditerranéenne';
+
+    const prepTimeMinutes = Math.max(2, Math.round(clampPositiveNumber(raw.prepTimeMinutes, 10)));
+    const cookTimeMinutes = Math.max(0, Math.round(Number(raw.cookTimeMinutes ?? 15) || 0));
+    const difficulty = normalizeDifficulty(raw.difficulty);
+    const servings = Math.max(1, Math.min(12, Math.round(Number(raw.servings ?? prefs.servings) || prefs.servings)));
+
+    // Strict allergy exclusion check
+    const candidateRecipe: Recipe = {
+      id:
+        typeof raw.id === 'string' && raw.id.trim()
+          ? raw.id.trim().slice(0, 64)
+          : `rec_${idx + 1}_${titleKey.slice(0, 16).replace(/\s+/g, '_')}`,
+      title,
+      description:
+        typeof raw.description === 'string' && raw.description.trim()
+          ? raw.description.trim().slice(0, 240)
+          : 'Recette anti-gaspi imaginée à partir de vos ingrédients prioritaires.',
+      cuisine,
+      prepTimeMinutes,
+      cookTimeMinutes,
+      difficulty,
+      servings,
+      imageTheme: inferImageTheme(title, cuisine, raw.imageTheme),
+      availableIngredients,
+      missingIngredients,
+      ingredientsToPrioritize: [],
+      instructions,
+      urgentItemsCount: 0,
+      expirationPreventionScore: 0,
+    };
+
+    if (recipeContainsAllergy(candidateRecipe, prefs.allergies)) continue;
+
+    if (prefs.maxPrepMinutes !== null && prepTimeMinutes > prefs.maxPrepMinutes) {
+      continue;
+    }
+
+    if (prefs.difficulty !== 'all' && difficulty !== prefs.difficulty) {
+      continue;
+    }
+
+    // Deduplicate matched inventory product IDs for accurate urgent count & prevention score
+    const matchedProductIds = new Set<string>();
+    const prioritizeNames: string[] = [];
+    let score = 0;
+
+    for (const ing of availableIngredients) {
+      if (!ing.productId || matchedProductIds.has(ing.productId)) continue;
+      matchedProductIds.add(ing.productId);
+      const item = prioritized.find((p) => p.product.id === ing.productId);
+      if (!item) continue;
+
+      if (item.daysRemaining <= 3) {
+        prioritizeNames.push(item.product.name);
+        if (item.daysRemaining <= 0) score += 4;
+        else if (item.daysRemaining === 1) score += 3;
+        else score += 2;
+      } else {
+        score += 1;
+      }
+    }
+
+    candidateRecipe.ingredientsToPrioritize = prioritizeNames;
+    candidateRecipe.urgentItemsCount = prioritizeNames.length;
+    candidateRecipe.expirationPreventionScore = score;
+
+    seenTitles.add(titleKey);
+    results.push(candidateRecipe);
+  }
+
+  return results
+    .sort((a, b) => {
+      if (b.urgentItemsCount !== a.urgentItemsCount) {
+        return b.urgentItemsCount - a.urgentItemsCount;
+      }
+      if (b.expirationPreventionScore !== a.expirationPreventionScore) {
+        return b.expirationPreventionScore - a.expirationPreventionScore;
+      }
+      return a.missingIngredients.length - b.missingIngredients.length;
+    })
+    .slice(0, 5);
+}
+
+interface RecipeTemplate {
+  id: string;
+  title: string;
+  description: string;
+  cuisine: string;
+  prepTimeMinutes: number;
+  cookTimeMinutes: number;
+  difficulty: RecipeDifficulty;
+  imageTheme: RecipeImageTheme;
+  keywords: string[];
+  categories: string[];
+  staples: Array<{ name: string; quantity: number; unit: string }>;
+  instructions: string[];
+}
+
+const FALLBACK_TEMPLATES: RecipeTemplate[] = [
+  {
+    id: 'tpl_poelee_saumon',
+    title: 'Poêlée de saumon et légumes sautés',
+    description:
+      'Un plat équilibré et rapide qui sublime le poisson frais avec des légumes tendres et un filet de citron.',
+    cuisine: 'Méditerranéenne',
+    prepTimeMinutes: 10,
+    cookTimeMinutes: 12,
+    difficulty: 'Facile',
+    imageTheme: 'saumon',
+    keywords: ['saumon', 'poisson', 'cabillaud', 'thon', 'courgette', 'tomate', 'brocoli', 'citron'],
+    categories: ['seafood', 'vegetables'],
+    staples: [
+      { name: "Huile d'olive", quantity: 1, unit: 'c. à soupe' },
+      { name: 'Citron', quantity: 0.5, unit: 'pièce' },
+      { name: 'Sel', quantity: 1, unit: 'pincée' },
+      { name: 'Poivre', quantity: 1, unit: 'pincée' },
+    ],
+    instructions: [
+      'Lavez et taillez les légumes disponibles en morceaux réguliers.',
+      "Faites chauffer une poêle avec l'huile d'olive à feu moyen et saisissez le poisson 4 minutes côté peau.",
+      'Ajoutez les légumes dans la poêle et poursuivez la cuisson 6 à 8 minutes en remuant doucement.',
+      'Assaisonnez en fin de cuisson, arrosez de jus de citron et servez bien chaud.',
+    ],
+  },
+  {
+    id: 'tpl_gratin_legumes',
+    title: 'Gratin fondant de légumes et fromage',
+    description:
+      'Un gratin doré au four parfait pour utiliser vos légumes, produits laitiers ou œufs avant expiration.',
+    cuisine: 'Méditerranéenne',
+    prepTimeMinutes: 15,
+    cookTimeMinutes: 25,
+    difficulty: 'Facile',
+    imageTheme: 'gratin',
+    keywords: ['courgette', 'tomate', 'fromage', 'lait', 'creme', 'oeuf', 'pates', 'aubergine', 'poivron'],
+    categories: ['vegetables', 'dairy', 'pantry_dry'],
+    staples: [
+      { name: "Huile d'olive", quantity: 1, unit: 'c. à soupe' },
+      { name: 'Herbes de Provence', quantity: 1, unit: 'c. à café' },
+      { name: 'Sel', quantity: 1, unit: 'pincée' },
+      { name: 'Poivre', quantity: 1, unit: 'pincée' },
+    ],
+    instructions: [
+      'Préchauffez le four à 190 °C et huilez légèrement un plat à gratin.',
+      'Coupez les légumes en fines rondelles et disposez-les en couches régulières.',
+      'Mélangez les produits laitiers (lait, crème, yaourt ou fromage) avec les herbes et versez sur les légumes.',
+      'Enfournez 25 minutes jusqu’à obtenir une croûte bien dorée et servez chaud.',
+    ],
+  },
+  {
+    id: 'tpl_tajine_marocain',
+    title: 'Tajine express parfumé aux épices',
+    description:
+      'Un mijoté chaleureux aux saveurs marocaines idéal pour valoriser légumes, viandes ou légumineuses.',
+    cuisine: 'Marocaine',
+    prepTimeMinutes: 15,
+    cookTimeMinutes: 25,
+    difficulty: 'Moyen',
+    imageTheme: 'tajine',
+    keywords: ['carotte', 'courgette', 'tomate', 'poulet', 'viande', 'boeuf', 'pois chiche', 'olive', 'oignon'],
+    categories: ['vegetables', 'meat', 'canned', 'pantry_dry'],
+    staples: [
+      { name: 'Épices (cumin, paprika)', quantity: 1, unit: 'c. à café' },
+      { name: "Huile d'olive", quantity: 2, unit: 'c. à soupe' },
+      { name: 'Oignon', quantity: 1, unit: 'pièce' },
+      { name: 'Sel', quantity: 1, unit: 'pincée' },
+    ],
+    instructions: [
+      'Émincez les légumes et coupez les protéines disponibles en cubes moyens.',
+      "Faites revenir l'oignon et les épices dans l'huile d'olive pendant 3 minutes à feu doux.",
+      'Ajoutez vos ingrédients du réfrigérateur et du placard avec un demi-verre d’eau, puis couvrez.',
+      'Laissez mijoter 20 à 25 minutes jusqu’à ce que les légumes soient fondants.',
+    ],
+  },
+  {
+    id: 'tpl_tartine_omelette',
+    title: 'Tartines dorées & omelette du placard',
+    description:
+      'Une assiette généreuse et rapide associant pain croustillant, œufs ou fromage et garnitures fraîches.',
+    cuisine: 'Internationale',
+    prepTimeMinutes: 8,
+    cookTimeMinutes: 8,
+    difficulty: 'Facile',
+    imageTheme: 'omelette',
+    keywords: ['pain', 'levain', 'oeuf', 'fromage', 'lait', 'tomate', 'avocat', 'jambon'],
+    categories: ['bakery', 'dairy', 'vegetables'],
+    staples: [
+      { name: 'Œufs', quantity: 2, unit: 'pièce(s)' },
+      { name: 'Beurre', quantity: 10, unit: 'g' },
+      { name: 'Sel', quantity: 1, unit: 'pincée' },
+      { name: 'Poivre', quantity: 1, unit: 'pincée' },
+    ],
+    instructions: [
+      'Tranchez le pain et faites-le dorer légèrement au grille-pain ou à la poêle.',
+      'Battez les œufs avec une cuillère de lait ou de fromage si disponible et assaisonnez.',
+      'Faites cuire l’omelette 3 minutes à feu doux en ajoutant les garnitures fraîches coupées en dés.',
+      'Servez l’omelette baveuse sur ou à côté des tartines grillées.',
+    ],
+  },
+  {
+    id: 'tpl_bol_yaourt_fruits',
+    title: 'Bol fraîcheur yaourt et fruits de saison',
+    description:
+      'Un petit-déjeuner ou dessert léger et anti-gaspi mettant à l’honneur fruits frais et produits laitiers.',
+    cuisine: 'Internationale',
+    prepTimeMinutes: 5,
+    cookTimeMinutes: 0,
+    difficulty: 'Facile',
+    imageTheme: 'bol_sucre',
+    keywords: ['fraise', 'pomme', 'banane', 'poire', 'yaourt', 'lait', 'pain', 'miel', 'flocon'],
+    categories: ['fruits', 'dairy', 'bakery'],
+    staples: [
+      { name: 'Miel', quantity: 1, unit: 'c. à soupe' },
+      { name: "Flocons d'avoine", quantity: 30, unit: 'g' },
+    ],
+    instructions: [
+      'Lavez soigneusement les fruits frais et coupez-les en morceaux ou lamelles.',
+      'Versez le yaourt ou le fromage blanc dans un bol et lissez-le à la cuillère.',
+      'Disposez les fruits par-dessus puis ajoutez du pain grillé en dés ou des flocons pour le croquant.',
+      'Terminez par un filet de miel et dégustez immédiatement.',
+    ],
+  },
+];
+
+export function generateFallbackRecipes(
+  prioritized: PrioritizedIngredient[],
+  prefs: RecipePreferences
+): Recipe[] {
+  if (prioritized.length === 0) return [];
+
+  const candidates: RawRecipeCandidate[] = [];
+
+  for (const tpl of FALLBACK_TEMPLATES) {
+    // Respect cuisine filter when set unless we need fallback breadth
+    if (prefs.cuisine !== 'all' && tpl.cuisine !== prefs.cuisine && candidates.length >= 2) {
+      continue;
+    }
+
+    const matchedItems: PrioritizedIngredient[] = [];
+    for (const item of prioritized) {
+      const normName = normalizeFoodText(item.product.name);
+      const matchesKeyword = tpl.keywords.some((kw) => normName.includes(normalizeFoodText(kw)));
+      const matchesCat = tpl.categories.includes(item.product.categoryId);
+      if (matchesKeyword || matchesCat) {
+        matchedItems.push(item);
+      }
+    }
+
+    // Ensure at least the top urgent items get included if no keyword matched directly
+    const selectedFromInventory =
+      matchedItems.length > 0 ? matchedItems.slice(0, 5) : prioritized.slice(0, 3);
+
+    const availableIngredients = selectedFromInventory.map((item) => ({
+      name: item.product.name,
+      quantity: Math.max(1, Math.min(item.product.quantity, prefs.servings)),
+      unit: item.product.unit,
+    }));
+
+    const missingIngredients = tpl.staples.filter(
+      (st) => !selectedFromInventory.some((inv) => matchesIngredientName(st.name, inv.product.name))
+    );
+
+    candidates.push({
+      id: tpl.id,
+      title: tpl.title,
+      description: tpl.description,
+      cuisine: prefs.cuisine !== 'all' ? prefs.cuisine : tpl.cuisine,
+      prepTimeMinutes: tpl.prepTimeMinutes,
+      cookTimeMinutes: tpl.cookTimeMinutes,
+      difficulty: tpl.difficulty,
+      servings: prefs.servings,
+      imageTheme: tpl.imageTheme,
+      availableIngredients,
+      missingIngredients,
+      instructions: tpl.instructions,
+    });
+  }
+
+  let validated = validateAndNormalizeRecipes(candidates, prioritized, prefs);
+
+  // If filters (like cuisine/difficulty/maxPrep) left < 3 recipes, synthesize adaptive express bowl/poêlée from top urgent items
+  if (validated.length < 3) {
+    const topItems = prioritized.slice(0, 4);
+    const expressBowl: RawRecipeCandidate = {
+      id: 'tpl_express_antigaspi',
+      title: `Assiette anti-gaspi aux ${topItems[0].product.name.toLowerCase()}`,
+      description: `Une préparation rapide imaginée autour de vos ${topItems.length} produits prioritaires.`,
+      cuisine: prefs.cuisine !== 'all' ? prefs.cuisine : 'Internationale',
+      prepTimeMinutes: Math.min(10, prefs.maxPrepMinutes ?? 10),
+      cookTimeMinutes: 10,
+      difficulty: prefs.difficulty !== 'all' ? prefs.difficulty : 'Facile',
+      servings: prefs.servings,
+      imageTheme: topItems[0].product.categoryId === 'fruits' ? 'bol_sucre' : 'gratin',
+      availableIngredients: topItems.map((item) => ({
+        name: item.product.name,
+        quantity: Math.min(item.product.quantity, prefs.servings),
+        unit: item.product.unit,
+      })),
+      missingIngredients: [
+        { name: "Huile d'olive", quantity: 1, unit: 'c. à soupe' },
+        { name: 'Sel', quantity: 1, unit: 'pincée' },
+      ],
+      instructions: [
+        `Préparez en priorité ${topItems.map((i) => i.product.name).join(', ')}.`,
+        'Découpez ou assemblez les ingrédients selon leur texture (cuisson douce à la poêle pour les produits salés, dressage frais pour les fruits et laitiers).',
+        'Assaisonnez selon votre goût et servez immédiatement pour éviter tout gaspillage.',
+      ],
+    };
+
+    const extra = validateAndNormalizeRecipes([expressBowl], prioritized, prefs);
+    const existingIds = new Set(validated.map((r) => r.id));
+    for (const r of extra) {
+      if (!existingIds.has(r.id)) validated.push(r);
+    }
+  }
+
+  return validated.slice(0, 5);
+}
+
+export function scaleIngredientQuantity(
+  baseQuantity: number,
+  baseServings: number,
+  targetServings: number
+): number {
+  if (baseServings <= 0 || targetServings <= 0) return baseQuantity;
+  const scaled = (baseQuantity * targetServings) / baseServings;
+  return Math.max(0.1, Math.round(scaled * 10) / 10);
+}
+
+export function computeInventoryAfterPreparation(
+  products: Product[],
+  selections: IngredientConsumptionSelection[],
+  nowIso: string = new Date().toISOString()
+): {
+  updatedProducts: Product[];
+  changedProducts: Product[];
+} {
+  const selectionMap = new Map<string, IngredientConsumptionSelection>();
+  for (const sel of selections) {
+    if (sel.selected && sel.consumedQuantity > 0) {
+      selectionMap.set(sel.productId, sel);
+    }
+  }
+
+  const changedProducts: Product[] = [];
+  const updatedProducts = products.map((product) => {
+    const sel = selectionMap.get(product.id);
+    if (!sel || product.status !== 'active') return product;
+
+    const remaining = Math.round((product.quantity - sel.consumedQuantity) * 100) / 100;
+    const isDepleted = remaining <= 0;
+
+    const nextProduct: Product = {
+      ...product,
+      quantity: isDepleted ? 0 : remaining,
+      status: isDepleted ? 'consumed' : 'active',
+      updatedAt: nowIso,
+    };
+    changedProducts.push(nextProduct);
+    return nextProduct;
+  });
+
+  return { updatedProducts, changedProducts };
+}
+
+export function buildInitialConsumptionSelections(recipe: Recipe): IngredientConsumptionSelection[] {
+  const seen = new Set<string>();
+  const selections: IngredientConsumptionSelection[] = [];
+
+  for (const ing of recipe.availableIngredients) {
+    if (!ing.productId || seen.has(ing.productId)) continue;
+    seen.add(ing.productId);
+    selections.push({
+      productId: ing.productId,
+      selected: true,
+      consumedQuantity: ing.quantity > 0 ? ing.quantity : 1,
+    });
+  }
+  return selections;
+}

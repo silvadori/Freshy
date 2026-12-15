@@ -1,0 +1,258 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "A food product tracked by a user with expiration date, storage location, and consumption status.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning user.",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Product display name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "imageUrl": {
+          "type": "string",
+          "description": "Compressed data URL or local asset path for the product photo.",
+          "maxLength": 300000
+        },
+        "categoryId": {
+          "type": "string",
+          "enum": [
+            "dairy",
+            "fruits",
+            "vegetables",
+            "meat",
+            "seafood",
+            "bakery",
+            "beverages",
+            "canned",
+            "frozen",
+            "pantry_dry",
+            "other"
+          ]
+        },
+        "expirationDate": {
+          "type": "string",
+          "description": "ISO calendar date YYYY-MM-DD.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "purchaseDate": {
+          "type": "string",
+          "description": "ISO calendar date YYYY-MM-DD.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "quantity": {
+          "type": "number",
+          "description": "Positive numeric quantity."
+        },
+        "unit": {
+          "type": "string",
+          "enum": ["piece", "kg", "g", "L", "ml", "package"]
+        },
+        "storageLocation": {
+          "type": "string",
+          "enum": ["refrigerator", "freezer", "pantry"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "consumed", "discarded"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "categoryId",
+        "expirationDate",
+        "purchaseDate",
+        "quantity",
+        "unit",
+        "storageLocation",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "Deduplicated expiration reminder notification generated for a product.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productId": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "notificationType": {
+          "type": "string",
+          "enum": ["J-3", "J-1", "J-0", "expired"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "scheduledFor": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "sentAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "sent", "read"]
+        }
+      },
+      "required": [
+        "userId",
+        "productId",
+        "productName",
+        "notificationType",
+        "title",
+        "body",
+        "scheduledFor",
+        "sentAt",
+        "status"
+      ]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "User notification timing and channel preferences.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "notificationTime": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+        },
+        "notifyJ3": {
+          "type": "boolean"
+        },
+        "notifyJ1": {
+          "type": "boolean"
+        },
+        "notifyJ0": {
+          "type": "boolean"
+        },
+        "pushEnabled": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "notificationTime",
+        "notifyJ3",
+        "notifyJ1",
+        "notifyJ0",
+        "pushEnabled",
+        "updatedAt"
+      ]
+    },
+    "PushSubscriptionRecord": {
+      "title": "PushSubscriptionRecord",
+      "description": "Web Push browser subscription bound to a single user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "endpoint": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 1000
+        },
+        "p256dh": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 300
+        },
+        "auth": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "endpoint", "p256dh", "auth", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "User-owned tracked food products."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/AppNotification" },
+      "description": "User-owned expiration reminder history and inbox."
+    },
+    "/userPreferences/{userId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Per-user notification schedule preferences."
+    },
+    "/pushSubscriptions/{subscriptionId}": {
+      "schema": { "$ref": "#/entities/PushSubscriptionRecord" },
+      "description": "Per-user Web Push subscription metadata."
+    }
+  }
+}

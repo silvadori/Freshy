@@ -1,0 +1,334 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all reads and writes by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Shared Security Primitives
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidCategory(c) {
+      return c in [
+        'dairy',
+        'fruits',
+        'vegetables',
+        'meat',
+        'seafood',
+        'bakery',
+        'beverages',
+        'canned',
+        'frozen',
+        'pantry_dry',
+        'other'
+      ];
+    }
+
+    function isValidUnit(u) {
+      return u in ['piece', 'kg', 'g', 'L', 'ml', 'package'];
+    }
+
+    function isValidStorage(s) {
+      return s in ['refrigerator', 'freezer', 'pantry'];
+    }
+
+    function isValidProductStatus(st) {
+      return st in ['active', 'consumed', 'discarded'];
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidProduct(data) {
+      return data.keys().hasAll([
+        'userId',
+        'name',
+        'categoryId',
+        'expirationDate',
+        'purchaseDate',
+        'quantity',
+        'unit',
+        'storageLocation',
+        'status',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'userId',
+        'name',
+        'imageUrl',
+        'categoryId',
+        'expirationDate',
+        'purchaseDate',
+        'quantity',
+        'unit',
+        'storageLocation',
+        'notes',
+        'status',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.userId is string &&
+      data.userId == request.auth.uid &&
+      isValidId(data.userId) &&
+      data.name is string &&
+      data.name.size() >= 1 &&
+      data.name.size() <= 120 &&
+      (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 300000)) &&
+      isValidCategory(data.categoryId) &&
+      isValidDateStr(data.expirationDate) &&
+      isValidDateStr(data.purchaseDate) &&
+      (data.quantity is int || data.quantity is float) &&
+      data.quantity > 0 &&
+      data.quantity <= 100000 &&
+      isValidUnit(data.unit) &&
+      isValidStorage(data.storageLocation) &&
+      (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+      isValidProductStatus(data.status) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+        'userId',
+        'productId',
+        'productName',
+        'notificationType',
+        'title',
+        'body',
+        'scheduledFor',
+        'sentAt',
+        'status'
+      ]) &&
+      data.keys().hasOnly([
+        'userId',
+        'productId',
+        'productName',
+        'notificationType',
+        'title',
+        'body',
+        'scheduledFor',
+        'sentAt',
+        'status'
+      ]) &&
+      data.userId is string &&
+      data.userId == request.auth.uid &&
+      isValidId(data.userId) &&
+      isValidId(data.productId) &&
+      data.productName is string &&
+      data.productName.size() >= 1 &&
+      data.productName.size() <= 120 &&
+      data.notificationType in ['J-3', 'J-1', 'J-0', 'expired'] &&
+      data.title is string &&
+      data.title.size() >= 1 &&
+      data.title.size() <= 160 &&
+      data.body is string &&
+      data.body.size() >= 1 &&
+      data.body.size() <= 300 &&
+      isValidDateStr(data.scheduledFor) &&
+      data.sentAt is timestamp &&
+      data.status in ['pending', 'sent', 'read'];
+    }
+
+    function isValidUserPreferences(data) {
+      return data.keys().hasAll([
+        'userId',
+        'notificationTime',
+        'notifyJ3',
+        'notifyJ1',
+        'notifyJ0',
+        'pushEnabled',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'userId',
+        'notificationTime',
+        'notifyJ3',
+        'notifyJ1',
+        'notifyJ0',
+        'pushEnabled',
+        'updatedAt'
+      ]) &&
+      data.userId is string &&
+      data.userId == request.auth.uid &&
+      isValidId(data.userId) &&
+      data.notificationTime is string &&
+      data.notificationTime.size() == 5 &&
+      data.notificationTime.matches('^([01]\\d|2[0-3]):[0-5]\\d$') &&
+      data.notifyJ3 is bool &&
+      data.notifyJ1 is bool &&
+      data.notifyJ0 is bool &&
+      data.pushEnabled is bool &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPushSubscription(data) {
+      return data.keys().hasAll(['userId', 'endpoint', 'p256dh', 'auth', 'createdAt']) &&
+      data.keys().hasOnly(['userId', 'endpoint', 'p256dh', 'auth', 'createdAt']) &&
+      data.userId is string &&
+      data.userId == request.auth.uid &&
+      isValidId(data.userId) &&
+      data.endpoint is string &&
+      data.endpoint.size() >= 10 &&
+      data.endpoint.size() <= 1000 &&
+      data.p256dh is string &&
+      data.p256dh.size() >= 10 &&
+      data.p256dh.size() <= 300 &&
+      data.auth is string &&
+      data.auth.size() >= 6 &&
+      data.auth.size() <= 100 &&
+      data.createdAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Products Collection
+    // -------------------------------------------------------------------------
+    match /products/{productId} {
+      allow get: if isVerifiedUser() && isValidId(productId) && existing().userId == request.auth.uid;
+      allow list: if isVerifiedUser() && resource.data.userId == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(productId) &&
+        isValidProduct(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(productId) &&
+        existing().userId == request.auth.uid &&
+        isValidProduct(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action: Mark active product as consumed or discarded
+          (existing().status == 'active' &&
+            incoming().status in ['consumed', 'discarded'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          // Action: Restore consumed/discarded product back to active
+          (existing().status in ['consumed', 'discarded'] &&
+            incoming().status == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          // Action: Edit active product fields
+          (existing().status == 'active' &&
+            incoming().status == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'imageUrl',
+              'categoryId',
+              'expirationDate',
+              'purchaseDate',
+              'quantity',
+              'unit',
+              'storageLocation',
+              'notes',
+              'updatedAt'
+            ]))
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(productId) && existing().userId == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // Notifications Collection
+    // -------------------------------------------------------------------------
+    match /notifications/{notificationId} {
+      allow get: if isVerifiedUser() && isValidId(notificationId) && existing().userId == request.auth.uid;
+      allow list: if isVerifiedUser() && resource.data.userId == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(notificationId) &&
+        isValidNotification(incoming()) &&
+        incoming().sentAt == request.time &&
+        exists(/databases/$(database)/documents/products/$(incoming().productId)) &&
+        get(/databases/$(database)/documents/products/$(incoming().productId)).data.userId == request.auth.uid;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(notificationId) &&
+        existing().userId == request.auth.uid &&
+        isValidNotification(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().productId == existing().productId &&
+        incoming().sentAt == existing().sentAt &&
+        existing().status != 'read' &&
+        incoming().status == 'read' &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+
+      allow delete: if isVerifiedUser() && isValidId(notificationId) && existing().userId == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // User Preferences Collection
+    // -------------------------------------------------------------------------
+    match /userPreferences/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && userId == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        userId == request.auth.uid &&
+        isValidUserPreferences(incoming()) &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        userId == request.auth.uid &&
+        isValidUserPreferences(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'notificationTime',
+          'notifyJ3',
+          'notifyJ1',
+          'notifyJ0',
+          'pushEnabled',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser() && isValidId(userId) && userId == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // Push Subscriptions Collection
+    // -------------------------------------------------------------------------
+    match /pushSubscriptions/{subscriptionId} {
+      allow get: if isVerifiedUser() && isValidId(subscriptionId) && existing().userId == request.auth.uid;
+      allow list: if isVerifiedUser() && resource.data.userId == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(subscriptionId) &&
+        isValidPushSubscription(incoming()) &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser() && isValidId(subscriptionId) && existing().userId == request.auth.uid;
+    }
+  }
+}

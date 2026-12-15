@@ -1,0 +1,463 @@
+import { GoogleGenAI, Type } from '@google/genai';
+import type {
+  PrioritizedIngredient,
+  Product,
+  Recipe,
+  RecipePreferences,
+} from '../types/freshy.ts';
+import {
+  DEFAULT_RECIPE_PREFERENCES,
+  generateFallbackRecipes,
+  normalizeFoodText,
+  prioritizeActiveIngredients,
+  recipeContainsAllergy,
+  validateAndNormalizeRecipes,
+  type RawRecipeCandidate,
+} from '../lib/recipes-engine.ts';
+
+const GEMINI_MODEL = 'gemini-4-hydrogen';
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
+
+const RECIPE_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    recipes: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          title: { type: Type.STRING },
+          description: { type: Type.STRING },
+          cuisine: { type: Type.STRING },
+          prepTimeMinutes: { type: Type.NUMBER },
+          cookTimeMinutes: { type: Type.NUMBER },
+          difficulty: { type: Type.STRING },
+          servings: { type: Type.NUMBER },
+          imageTheme: { type: Type.STRING },
+          availableIngredients: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                name: { type: Type.STRING },
+                quantity: { type: Type.NUMBER },
+                unit: { type: Type.STRING },
+              },
+              required: ['name', 'quantity', 'unit'],
+            },
+          },
+          missingIngredients: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                name: { type: Type.STRING },
+                quantity: { type: Type.NUMBER },
+                unit: { type: Type.STRING },
+              },
+              required: ['name', 'quantity', 'unit'],
+            },
+          },
+          instructions: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+          },
+        },
+        required: [
+          'title',
+          'description',
+          'cuisine',
+          'prepTimeMinutes',
+          'cookTimeMinutes',
+          'difficulty',
+          'servings',
+          'imageTheme',
+          'availableIngredients',
+          'missingIngredients',
+          'instructions',
+        ],
+      },
+    },
+  },
+  required: ['recipes'],
+};
+
+const SUBSTITUTION_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    substitutes: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          name: { type: Type.STRING },
+          quantity: { type: Type.NUMBER },
+          unit: { type: Type.STRING },
+          reason: { type: Type.STRING },
+        },
+        required: ['name', 'quantity', 'unit', 'reason'],
+      },
+    },
+  },
+  required: ['substitutes'],
+};
+
+export interface SuggestRecipesResult {
+  recipes: Recipe[];
+  prioritizedIngredients: PrioritizedIngredient[];
+  source: 'ai' | 'fallback';
+  message?: string;
+}
+
+export interface SubstitutionOption {
+  name: string;
+  quantity: number;
+  unit: string;
+  reason: string;
+  inInventory: boolean;
+  productId?: string;
+}
+
+function sanitizePreferences(raw: unknown): RecipePreferences {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const cuisine =
+    obj.cuisine === 'Marocaine' ||
+    obj.cuisine === 'Méditerranéenne' ||
+    obj.cuisine === 'Internationale'
+      ? obj.cuisine
+      : 'all';
+
+  const difficulty =
+    obj.difficulty === 'Facile' || obj.difficulty === 'Moyen' || obj.difficulty === 'Difficile'
+      ? obj.difficulty
+      : 'all';
+
+  const maxPrepMinutes =
+    typeof obj.maxPrepMinutes === 'number' && Number.isFinite(obj.maxPrepMinutes) && obj.maxPrepMinutes > 0
+      ? Math.min(180, Math.round(obj.maxPrepMinutes))
+      : null;
+
+  const servings =
+    typeof obj.servings === 'number' && Number.isFinite(obj.servings)
+      ? Math.max(1, Math.min(12, Math.round(obj.servings)))
+      : DEFAULT_RECIPE_PREFERENCES.servings;
+
+  return {
+    cuisine,
+    diet: typeof obj.diet === 'string' ? obj.diet.trim().slice(0, 60) : '',
+    allergies: Array.isArray(obj.allergies)
+      ? obj.allergies.filter((a): a is string => typeof a === 'string').map((s) => s.trim().slice(0, 40)).filter(Boolean).slice(0, 15)
+      : [],
+    pantryStaples: Array.isArray(obj.pantryStaples)
+      ? obj.pantryStaples.filter((a): a is string => typeof a === 'string').map((s) => s.trim().slice(0, 40)).filter(Boolean).slice(0, 20)
+      : [],
+    maxPrepMinutes,
+    difficulty,
+    servings,
+    includeExpired: obj.includeExpired === true,
+  };
+}
+
+export async function suggestRecipesFromInventory(input: {
+  products: Product[];
+  preferences?: unknown;
+  excludeTitles?: string[];
+  todayDateStr?: string;
+}): Promise<SuggestRecipesResult> {
+  const prefs = sanitizePreferences(input.preferences);
+  const prioritized = prioritizeActiveIngredients(input.products, {
+    todayDateStr: input.todayDateStr,
+    includeExpired: prefs.includeExpired,
+  });
+
+  if (prioritized.length === 0) {
+    return {
+      recipes: [],
+      prioritizedIngredients: [],
+      source: 'fallback',
+      message: 'Ajoutez des produits actifs à votre stock pour obtenir des idées de recettes.',
+    };
+  }
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    return {
+      recipes: generateFallbackRecipes(prioritized, prefs),
+      prioritizedIngredients: prioritized,
+      source: 'fallback',
+    };
+  }
+
+  const inventoryPromptList = prioritized.slice(0, 45).map((item) => ({
+    name: item.product.name,
+    category: item.product.categoryId,
+    quantity: item.product.quantity,
+    unit: item.product.unit,
+    daysRemaining: item.daysRemaining,
+    urgency: item.urgencyLabel,
+    storage: item.product.storageLocation,
+  }));
+
+  const excludeTitles = Array.isArray(input.excludeTitles)
+    ? input.excludeTitles.filter((t): t is string => typeof t === 'string').slice(0, 12)
+    : [];
+
+  const systemInstruction = [
+    'Tu es un chef cuisinier anti-gaspillage expert pour Freshy.',
+    'Réponds STRICTEMENT en français avec un objet JSON conforme au schéma fourni.',
+    'Propose entre 3 et 5 recettes réalistes, savoureuses et faisables à la maison.',
+    'RÈGLE CRITIQUE 1 : Priorise au maximum les ingrédients dont daysRemaining <= 3 (aujourd’hui, demain, ou sous 3 jours).',
+    'RÈGLE CRITIQUE 2 : Dans availableIngredients, n’inscris QUE des ingrédients présents dans l’inventaire de l’utilisateur (ou explicitement déclarés dans pantryStaples). Tout autre ingrédient (sel, huile, épices non déclarés, accompagnements) DOIT aller dans missingIngredients.',
+    'RÈGLE CRITIQUE 3 : Respecte ABSOLUMENT les allergies et intolérances : n’inclus aucun allergène déclaré ni dérivé dans aucune recette.',
+    'RÈGLE CRITIQUE 4 : Choisis imageTheme parmi exactement : "gratin", "tajine", "saumon", "omelette", "bol_sucre".',
+    'RÈGLE CRITIQUE 5 : difficulty doit être exactement "Facile", "Moyen" ou "Difficile".',
+  ].join('\n');
+
+  const userPrompt = JSON.stringify({
+    objectif: 'Proposer 3 à 5 recettes maximisant la consommation des ingrédients proches de leur date limite.',
+    inventaire_actif_trie: inventoryPromptList,
+    preferences: {
+      cuisine: prefs.cuisine === 'all' ? 'Libre (Marocaine, Méditerranéenne ou Internationale)' : prefs.cuisine,
+      regime_alimentaire: prefs.diet || 'Aucun régime particulier',
+      allergies_strictes_a_exclure: prefs.allergies,
+      placard_de_base_disponible: prefs.pantryStaples,
+      temps_preparation_max_minutes: prefs.maxPrepMinutes,
+      difficulte_souhaitee: prefs.difficulty === 'all' ? 'Libre' : prefs.difficulty,
+      portions_cibles: prefs.servings,
+    },
+    recettes_a_eviter_pour_varier: excludeTitles,
+  });
+
+  try {
+    const response = await ai.models.generateContent({
+      model: GEMINI_MODEL,
+      contents: userPrompt,
+      config: {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        responseSchema: RECIPE_RESPONSE_SCHEMA,
+      },
+    });
+
+    const rawText = response.text;
+    if (!rawText) {
+      throw new Error('Réponse vide du modèle.');
+    }
+
+    const parsed = JSON.parse(rawText) as { recipes?: RawRecipeCandidate[] };
+    const candidates = Array.isArray(parsed?.recipes) ? parsed.recipes : [];
+    const validated = validateAndNormalizeRecipes(candidates, prioritized, prefs);
+
+    if (validated.length === 0) {
+      return {
+        recipes: generateFallbackRecipes(prioritized, prefs),
+        prioritizedIngredients: prioritized,
+        source: 'fallback',
+      };
+    }
+
+    return {
+      recipes: validated,
+      prioritizedIngredients: prioritized,
+      source: 'ai',
+    };
+  } catch (err) {
+    console.warn('Gemini recipe generation fallback triggered:', err);
+    return {
+      recipes: generateFallbackRecipes(prioritized, prefs),
+      prioritizedIngredients: prioritized,
+      source: 'fallback',
+    };
+  }
+}
+
+export async function suggestIngredientSubstitutions(input: {
+  recipeTitle: string;
+  ingredientName: string;
+  products: Product[];
+  preferences?: unknown;
+}): Promise<{ substitutes: SubstitutionOption[]; source: 'ai' | 'fallback' }> {
+  const prefs = sanitizePreferences(input.preferences);
+  const prioritized = prioritizeActiveIngredients(input.products, {
+    includeExpired: prefs.includeExpired,
+  });
+
+  const cleanTarget = input.ingredientName.trim().slice(0, 80);
+  const ai = getGeminiClient();
+
+  if (ai && cleanTarget) {
+    try {
+      const response = await ai.models.generateContent({
+        model: GEMINI_MODEL,
+        contents: JSON.stringify({
+          recette: input.recipeTitle.slice(0, 120),
+          ingredient_a_remplacer: cleanTarget,
+          inventaire_disponible: prioritized.slice(0, 30).map((p) => ({
+            name: p.product.name,
+            quantity: p.product.quantity,
+            unit: p.product.unit,
+            daysRemaining: p.daysRemaining,
+          })),
+          allergies_a_exclure: prefs.allergies,
+          regime: prefs.diet || 'Aucun',
+        }),
+        config: {
+          systemInstruction:
+            'Propose 3 remplacements culinaires réalistes en français (en privilégiant les produits déjà disponibles dans inventaire_disponible si compatibles). Respecte strictement allergies_a_exclure.',
+          responseMimeType: 'application/json',
+          responseSchema: SUBSTITUTION_RESPONSE_SCHEMA,
+        },
+      });
+
+      const rawText = response.text;
+      if (rawText) {
+        const parsed = JSON.parse(rawText) as {
+          substitutes?: Array<{ name?: string; quantity?: number; unit?: string; reason?: string }>;
+        };
+        const list = Array.isArray(parsed?.substitutes) ? parsed.substitutes : [];
+        const cleaned: SubstitutionOption[] = list
+          .filter((s) => s && typeof s.name === 'string' && s.name.trim())
+          .filter(
+            (s) =>
+              !recipeContainsAllergy(
+                {
+                  title: s.name!,
+                  description: s.reason ?? '',
+                  availableIngredients: [],
+                  missingIngredients: [],
+                  instructions: [],
+                },
+                prefs.allergies
+              )
+          )
+          .slice(0, 3)
+          .map((s) => {
+            const name = s.name!.trim().slice(0, 80);
+            const normSub = normalizeFoodText(name);
+            const matched = prioritized.find((p) => normalizeFoodText(p.product.name).includes(normSub) || normSub.includes(normalizeFoodText(p.product.name)));
+            return {
+              name,
+              quantity: Number(s.quantity) > 0 ? Number(s.quantity) : 1,
+              unit: typeof s.unit === 'string' && s.unit.trim() ? s.unit.trim() : 'unité',
+              reason: typeof s.reason === 'string' && s.reason.trim() ? s.reason.trim() : 'Alternative adaptée à la recette',
+              inInventory: Boolean(matched),
+              productId: matched?.product.id,
+            };
+          });
+
+        if (cleaned.length > 0) {
+          return { substitutes: cleaned, source: 'ai' };
+        }
+      }
+    } catch (err) {
+      console.warn('Gemini substitution fallback triggered:', err);
+    }
+  }
+
+  // Deterministic fallback substitutions
+  const fallbackPool: SubstitutionOption[] = [];
+  for (const item of prioritized.slice(0, 6)) {
+    if (normalizeFoodText(item.product.name) === normalizeFoodText(cleanTarget)) continue;
+    if (
+      recipeContainsAllergy(
+        {
+          title: item.product.name,
+          description: '',
+          availableIngredients: [],
+          missingIngredients: [],
+          instructions: [],
+        },
+        prefs.allergies
+      )
+    ) {
+      continue;
+    }
+    fallbackPool.push({
+      name: item.product.name,
+      quantity: Math.min(item.product.quantity, 1),
+      unit: item.product.unit,
+      reason:
+        item.daysRemaining <= 3
+          ? `Déjà dans votre stock (${item.urgencyLabel.toLowerCase()})`
+          : 'Disponible dans votre inventaire',
+      inInventory: true,
+      productId: item.product.id,
+    });
+    if (fallbackPool.length >= 2) break;
+  }
+
+  const genericSwaps: Array<{ match: string; sub: SubstitutionOption }> = [
+    {
+      match: 'creme',
+      sub: {
+        name: 'Yaourt nature',
+        quantity: 125,
+        unit: 'g',
+        reason: 'Apporte la même onctuosité avec plus de légèreté',
+        inInventory: false,
+      },
+    },
+    {
+      match: 'beurre',
+      sub: {
+        name: "Huile d'olive",
+        quantity: 1,
+        unit: 'c. à soupe',
+        reason: 'Alternative méditerranéenne saine pour la cuisson',
+        inInventory: false,
+      },
+    },
+    {
+      match: 'courgette',
+      sub: {
+        name: 'Aubergine ou poivron',
+        quantity: 1,
+        unit: 'pièce',
+        reason: 'Texture fondante similaire à la cuisson',
+        inInventory: false,
+      },
+    },
+    {
+      match: 'saumon',
+      sub: {
+        name: 'Filet de cabillaud ou tofu ferme',
+        quantity: 200,
+        unit: 'g',
+        reason: 'Protéine douce adaptée à la cuisson poêlée',
+        inInventory: false,
+      },
+    },
+  ];
+
+  const normTarget = normalizeFoodText(cleanTarget);
+  for (const entry of genericSwaps) {
+    if (normTarget.includes(entry.match)) {
+      fallbackPool.push(entry.sub);
+    }
+  }
+
+  if (fallbackPool.length < 3) {
+    fallbackPool.push({
+      name: 'Légumes de saison ou herbes fraîches',
+      quantity: 1,
+      unit: 'portion',
+      reason: 'Permet d’adapter facilement la recette selon vos envies',
+      inInventory: false,
+    });
+  }
+
+  return {
+    substitutes: fallbackPool.slice(0, 3),
+    source: 'fallback',
+  };
+}
