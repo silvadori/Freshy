@@ -583,6 +583,22 @@ function FreshyAppShell() {
                 </span>
               )}
             </button>
+            {/* Profil en haut à droite sur mobile, à côté des notifications,
+                pour centrer le bouton plus dans la barre du bas. Sur bureau,
+                le profil reste dans la barre latérale. */}
+            <button
+              type="button"
+              onClick={() => setActiveView('profile')}
+              aria-label="Ouvrir le profil"
+              aria-current={activeView === 'profile' ? 'page' : undefined}
+              className={`lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border transition-colors ${
+                activeView === 'profile'
+                  ? 'bg-[#E8F3EC] border-[#2E7D5B]/40 text-[#2E7D5B]'
+                  : 'bg-white border-[#202923]/10 text-[#202923] hover:border-[#2E7D5B]/40'
+              }`}
+            >
+              <UserIcon className="w-4 h-4" />
+            </button>
           </div>
         </header>
 
@@ -716,7 +732,8 @@ function FreshyAppShell() {
         aria-label="Navigation mobile"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#202923]/10 pb-safe"
       >
-        <div className="grid grid-cols-6 items-center h-16 px-0.5">
+        {/* 5 colonnes : le bouton plus est exactement au centre. */}
+        <div className="grid grid-cols-5 items-center h-16 px-0.5">
           <button
             type="button"
             onClick={() => setActiveView('dashboard')}
@@ -773,20 +790,6 @@ function FreshyAppShell() {
           >
             <LayoutGrid className="w-5 h-5" />
             <span className="truncate w-full text-center">Rayons</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveView('profile')}
-            className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors px-0.5 ${
-              activeView === 'profile' ? 'text-[#2E7D5B]' : 'text-[#7A847D]'
-            }`}
-          >
-            <UserIcon className="w-5 h-5" />
-            <span className="truncate w-full text-center">Profil</span>
-            {unreadNotifications > 0 && (
-              <span className="absolute top-1.5 right-2 h-2 w-2 rounded-full bg-[#E45C5C]" />
-            )}
           </button>
         </div>
       </nav>
