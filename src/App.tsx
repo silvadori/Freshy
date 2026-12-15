@@ -65,6 +65,7 @@ import { InventoryView, type StatusFilter } from './components/InventoryView.tsx
 import { ProductDetailModal } from './components/ProductDetailModal.tsx';
 import { ProfileNotificationsView } from './components/ProfileNotificationsView.tsx';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton.tsx';
+import { PWAInstallBanner } from './components/PWAInstallBanner.tsx';
 import { RecipeDetailModal } from './components/RecipeDetailModal.tsx';
 
 function FreshyAppShell() {
@@ -490,6 +491,7 @@ function FreshyAppShell() {
   return (
     <div className="min-h-screen bg-[#F8F9F6] text-[#202923] flex">
       <OfflineIndicator />
+      <PWAInstallBanner />
 
       {/* Desktop Sidebar Navigation */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-[#202923]/8 px-4 py-6 justify-between">

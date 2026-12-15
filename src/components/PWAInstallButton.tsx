@@ -117,7 +117,7 @@ export function OfflineIndicator() {
       className="fixed top-3 right-3 z-50 flex items-center gap-2 rounded-xl bg-[#202923] px-3.5 py-2 text-xs font-medium text-white shadow-lg"
     >
       <WifiOff className="w-3.5 h-3.5 text-[#F2A541] shrink-0" />
-      <span>Hors ligne — modifications synchronisées dès le retour du réseau</span>
+      <span>Hors ligne, modifications synchronisées dès le retour du réseau</span>
     </div>
   );
 }

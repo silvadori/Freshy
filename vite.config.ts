@@ -24,7 +24,7 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Freshy — Suivi Anti-Gaspi',
+          name: 'Freshy : Suivi Anti-Gaspi',
           short_name: 'Freshy',
           description:
             'Suivi intelligent de dates de péremption et gestion anti-gaspillage alimentaire.',
