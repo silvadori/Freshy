@@ -100,6 +100,20 @@ export async function subscribeToWebPush(
   try {
     const registration = await navigator.serviceWorker.ready;
     const keyBytes = urlBase64ToUint8Array(publicKey);
+    // Un ancien abonnement créé avec une autre clé VAPID fait échouer
+    // subscribe() en silence : on le retire avant de réabonner.
+    const existing = await registration.pushManager.getSubscription();
+    if (existing) {
+      const existingKey = existing.options?.applicationServerKey;
+      const existingBytes = existingKey ? new Uint8Array(existingKey) : null;
+      const sameKey =
+        existingBytes !== null &&
+        existingBytes.length === keyBytes.length &&
+        existingBytes.every((byte, i) => byte === keyBytes[i]);
+      if (!sameKey) {
+        await existing.unsubscribe();
+      }
+    }
     const subscription = await registration.pushManager.subscribe({
       userVisibleOnly: true,
       applicationServerKey: keyBytes.buffer as ArrayBuffer,
@@ -115,14 +129,35 @@ export async function subscribeToWebPush(
       }
     }
 
+    if (!isSignedIn) {
+      return {
+        ok: true,
+        mode: 'web_push',
+        reason:
+          'Notifications activées sur cet appareil. Connectez votre compte Google pour recevoir aussi les rappels planifiés du serveur.',
+      };
+    }
     return { ok: true, mode: 'web_push' };
-  } catch {
+  } catch (err) {
     return {
-      ok: true,
+      ok: false,
       mode: 'local_notification',
-      reason: 'Abonnement Web Push indisponible dans cet environnement ; alertes in-app activées.',
+      reason: `Abonnement Web Push impossible : ${err instanceof Error ? err.message : 'erreur inconnue'}. Les alertes in-app restent actives.`,
     };
   }
+}
+
+export async function syncExistingPushSubscription(): Promise<boolean> {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return false;
+  if (!('Notification' in window) || Notification.permission !== 'granted') return false;
+  const registration = await navigator.serviceWorker.ready;
+  const subscription = await registration.pushManager.getSubscription();
+  if (!subscription) return false;
+  const res = await authFetch('/api/push/subscribe', {
+    method: 'POST',
+    body: JSON.stringify({ subscription: subscription.toJSON() }),
+  });
+  return res.ok;
 }
 
 export async function unsubscribeFromWebPush(isSignedIn: boolean): Promise<void> {

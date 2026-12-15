@@ -22,7 +22,15 @@ import type {
   StorageLocation,
   UserPreferences,
 } from './types/freshy.ts';
-import { auth, logOut, signInWithGoogle, testConnection } from './lib/firebase.ts';
+import {
+  auth,
+  completeGoogleRedirectSignIn,
+  describeAuthError,
+  logOut,
+  signInWithGoogle,
+  testConnection,
+} from './lib/firebase.ts';
+import { syncExistingPushSubscription } from './lib/push-client.ts';
 import {
   createProduct,
   flushPendingMutations,
@@ -168,6 +176,10 @@ function FreshyAppShell() {
 
   useEffect(() => {
     void testConnection();
+    void completeGoogleRedirectSignIn().catch((err) => {
+      console.error('Google redirect sign in failed:', err);
+      setErrorBanner(describeAuthError(err));
+    });
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
@@ -177,6 +189,9 @@ function FreshyAppShell() {
         } catch {
           // Non-blocking migration
         }
+        // Réenregistre l'abonnement push existant côté serveur : il a pu
+        // être créé en mode invité, ou perdu avec l'état éphémère Vercel.
+        void syncExistingPushSubscription().catch(() => undefined);
       }
     });
     return unsub;
@@ -410,7 +425,7 @@ function FreshyAppShell() {
       showToast('Connexion réussie.');
     } catch (err) {
       console.error('Sign in failed:', err);
-      setErrorBanner('Connexion annulée ou impossible pour le moment.');
+      setErrorBanner(describeAuthError(err));
     }
   };
 
