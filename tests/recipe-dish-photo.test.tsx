@@ -9,6 +9,8 @@ import {
   buildRecipeImagePrompt,
   generateRecipeDishImage,
   generateRecipeDishImageWithReason,
+  CLOUDFLARE_IMAGE_MODEL,
+  CLOUDFLARE_IMAGE_STEPS,
   GEMINI_IMAGE_MODEL,
   resetRecipeImageCacheForTests,
 } from '../src/server/recipe-image.ts';
@@ -87,7 +89,7 @@ describe('Photo IA du plat proposé', () => {
       },
     };
     const input = { title: recipe.title, ingredients: ['Courgette', 'Tomate grappe'] };
-    const first = await generateRecipeDishImage(input, aiClient);
+    const first = await generateRecipeDishImage(input, aiClient, { cloudflareAccountId: null, cloudflareApiToken: null });
     expect(first?.mimeType).toBe('image/png');
     expect(first?.cached).toBe(false);
     expect(calls[0].model).toBe(GEMINI_IMAGE_MODEL);
@@ -95,7 +97,7 @@ describe('Photo IA du plat proposé', () => {
     expect(config.responseModalities).toEqual(['IMAGE']);
     expect(config.imageConfig).toEqual({ aspectRatio: '4:3' });
 
-    const second = await generateRecipeDishImage(input, aiClient);
+    const second = await generateRecipeDishImage(input, aiClient, { cloudflareAccountId: null, cloudflareApiToken: null });
     expect(second?.cached).toBe(true);
     expect(calls).toHaveLength(1);
   });
@@ -109,16 +111,16 @@ describe('Photo IA du plat proposé', () => {
       },
     };
     await expect(
-      generateRecipeDishImage({ title: 'X', ingredients: ['Courgette'] }, failing)
+      generateRecipeDishImage({ title: 'X', ingredients: ['Courgette'] }, failing, { cloudflareAccountId: null, cloudflareApiToken: null })
     ).resolves.toBeNull();
     await expect(
-      generateRecipeDishImage({ title: 'X', ingredients: ['Courgette'] }, null)
+      generateRecipeDishImage({ title: 'X', ingredients: ['Courgette'] }, null, { cloudflareAccountId: null, cloudflareApiToken: null })
     ).resolves.toBeNull();
     const noImage = {
       models: { generateContent: async () => ({ candidates: [{ content: { parts: [] } }] }) },
     };
     await expect(
-      generateRecipeDishImage({ title: 'X', ingredients: ['Courgette'] }, noImage)
+      generateRecipeDishImage({ title: 'X', ingredients: ['Courgette'] }, noImage, { cloudflareAccountId: null, cloudflareApiToken: null })
     ).resolves.toBeNull();
     const quota = {
       models: {
@@ -128,10 +130,86 @@ describe('Photo IA du plat proposé', () => {
       },
     };
     const quotaResult = await generateRecipeDishImageWithReason(
-      { title: 'Y', ingredients: ['Courgette'] }, quota
+      { title: 'Y', ingredients: ['Courgette'] }, quota,
+      { cloudflareAccountId: null, cloudflareApiToken: null }
     );
     expect(quotaResult.image).toBeNull();
     expect(quotaResult.reason).toBe('quota_or_billing');
+  });
+
+  it('serveur : Cloudflare Workers AI en premier, appel REST et prompt ingrédients réels', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const cloudflareFetch = async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      return new Response(
+        JSON.stringify({ success: true, result: { image: fakePng } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+    const gemini = {
+      models: {
+        generateContent: async () => {
+          throw new Error('Gemini ne doit pas être appelé si Cloudflare réussit');
+        },
+      },
+    };
+    const result = await generateRecipeDishImageWithReason(
+      { title: recipe.title, ingredients: ['Courgette', 'Tomate grappe'], cuisine: 'Méditerranéenne' },
+      gemini,
+      {
+        cloudflareFetch,
+        cloudflareAccountId: 'compte-test',
+        cloudflareApiToken: 'jeton-test',
+      }
+    );
+    expect(result.provider).toBe('cloudflare');
+    expect(result.model).toBe(CLOUDFLARE_IMAGE_MODEL);
+    expect(result.image?.mimeType).toBe('image/jpeg');
+    expect(result.image?.dataBase64).toBe(fakePng);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe(
+      `https://api.cloudflare.com/client/v4/accounts/compte-test/ai/run/${CLOUDFLARE_IMAGE_MODEL}`
+    );
+    const headers = calls[0].init?.headers as Record<string, string>;
+    expect(headers.Authorization).toBe('Bearer jeton-test');
+    const body = JSON.parse(String(calls[0].init?.body)) as Record<string, unknown>;
+    expect(body.steps).toBe(CLOUDFLARE_IMAGE_STEPS);
+    expect(String(body.prompt)).toContain('Courgette, Tomate grappe');
+    expect(String(body.prompt)).toContain('aucun ingrédient absent');
+    expect(body).not.toHaveProperty('width');
+    expect(body).not.toHaveProperty('height');
+  });
+
+  it('serveur : échec Cloudflare, repli Gemini ; sans configuration, raison claire', async () => {
+    const cloudflareFetch = async () =>
+      new Response(
+        JSON.stringify({ success: false, errors: [{ code: 10000, message: 'Authentication error' }] }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } }
+      );
+    const gemini = {
+      models: {
+        generateContent: async () => ({
+          candidates: [
+            { content: { parts: [{ inlineData: { mimeType: 'image/png', data: fakePng } }] } },
+          ],
+        }),
+      },
+    };
+    const fallback = await generateRecipeDishImageWithReason(
+      { title: 'Plat repli', ingredients: ['Courgette'] },
+      gemini,
+      { cloudflareFetch, cloudflareAccountId: 'compte-test', cloudflareApiToken: 'jeton-test' }
+    );
+    expect(fallback.provider).toBe('gemini');
+    expect(fallback.image?.mimeType).toBe('image/png');
+
+    const notConfigured = await generateRecipeDishImageWithReason(
+      { title: 'Plat sans config', ingredients: ['Courgette'] },
+      null,
+      { cloudflareAccountId: null, cloudflareApiToken: null }
+    );
+    expect(notConfigured.image).toBeNull();
+    expect(notConfigured.reason).toBe('cloudflare_not_configured');
   });
 
   it('validation endpoint : pas de prompt libre, bornes respectées', () => {
