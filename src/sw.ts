@@ -29,7 +29,10 @@ precacheAndRoute((self as unknown as SwGlobal).__WB_MANIFEST || []);
 try {
   const navHandler = createHandlerBoundToURL('/index.html');
   const navRoute = new NavigationRoute(navHandler, {
-    denylist: [/^\/api\//],
+    // /__/auth/ est le handler Firebase proxifié sur ce domaine :
+    // le service worker ne doit jamais lui servir index.html, sinon
+    // le retour de connexion Google casse.
+    denylist: [/^\/api\//, /^\/__\//],
   });
   registerRoute(navRoute);
 } catch {

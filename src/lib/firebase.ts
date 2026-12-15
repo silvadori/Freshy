@@ -3,7 +3,6 @@ import {
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
-  signInWithPopup,
   signInWithRedirect,
   signOut,
   type User,
@@ -18,8 +17,19 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-config.json';
+import { resolveAuthDomain } from './auth-domain';
 
-const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+// authDomain suit le domaine qui sert Freshy : le handler Firebase
+// est proxifié sur la même origine (rewrites /__/auth/ de
+// vercel.json), ce qui rend la redirection fiable partout.
+const app = getApps().length
+  ? getApp()
+  : initializeApp({
+      ...firebaseConfig,
+      authDomain: resolveAuthDomain(
+        typeof window !== 'undefined' ? window.location.hostname : null
+      ),
+    });
 
 // Projet Firebase dédié freshy-23162 : base Firestore (default), sans
 // identifiant de base nommée.
@@ -38,41 +48,56 @@ export const db = firestoreInstance;
 export const auth = getAuth(app);
 export const googleAuthProvider = new GoogleAuthProvider();
 
-function isStandaloneOrMobile(): boolean {
-  if (typeof window === 'undefined') return false;
-  const standalone =
-    window.matchMedia('(display-mode: standalone)').matches ||
-    (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-  const mobile = /android|iphone|ipad|ipod/i.test(window.navigator.userAgent);
-  return standalone || mobile;
+// Marqueur posé avant le départ vers Google : au retour, il permet
+// de distinguer un simple chargement de page d'une connexion qui
+// n'a abouti à aucun compte, pour afficher une erreur au lieu d'un
+// silence.
+const AUTH_PENDING_KEY = 'freshy-auth-pending';
+
+function setAuthPending(): void {
+  try {
+    window.sessionStorage.setItem(AUTH_PENDING_KEY, '1');
+  } catch {
+    // Stockage indisponible : la connexion reste possible, seule
+    // la détection d'échec silencieux est perdue.
+  }
+}
+
+function consumeAuthPending(): boolean {
+  try {
+    const pending = window.sessionStorage.getItem(AUTH_PENDING_KEY) === '1';
+    window.sessionStorage.removeItem(AUTH_PENDING_KEY);
+    return pending;
+  } catch {
+    return false;
+  }
 }
 
 export async function signInWithGoogle(): Promise<void> {
-  // En PWA installée et sur mobile, la popup Google est souvent bloquée
-  // ou fermée par le navigateur : la redirection est le flux fiable.
-  if (isStandaloneOrMobile()) {
-    await signInWithRedirect(auth, googleAuthProvider);
-    return;
-  }
-  try {
-    await signInWithPopup(auth, googleAuthProvider);
-  } catch (err) {
-    const code = (err as { code?: string })?.code || '';
-    if (
-      code === 'auth/popup-blocked' ||
-      code === 'auth/popup-closed-by-user' ||
-      code === 'auth/cancelled-popup-request'
-    ) {
-      await signInWithRedirect(auth, googleAuthProvider);
-      return;
-    }
-    throw err;
-  }
+  // Redirection partout, bureau compris : la popup Firebase repose
+  // sur une communication entre fenêtres que les navigateurs
+  // modernes peuvent perdre sans erreur, l'utilisateur saisissait
+  // son e-mail puis plus rien ne se passait. La redirection, avec
+  // le handler proxifié sur le domaine de Freshy, est le flux
+  // fiable sur bureau, mobile et PWA installée.
+  setAuthPending();
+  await signInWithRedirect(auth, googleAuthProvider);
 }
 
 export async function completeGoogleRedirectSignIn(): Promise<User | null> {
+  const pending = consumeAuthPending();
   const result = await getRedirectResult(auth);
-  return result?.user ?? null;
+  if (result?.user) return result.user;
+  if (pending) {
+    await auth.authStateReady();
+    if (!auth.currentUser) {
+      throw Object.assign(new Error('Google redirect returned no user'), {
+        code: 'freshy/redirect-sans-resultat',
+      });
+    }
+    return auth.currentUser;
+  }
+  return null;
 }
 
 export function describeAuthError(err: unknown): string {
@@ -83,6 +108,12 @@ export function describeAuthError(err: unknown): string {
   }
   if (code === 'auth/network-request-failed') {
     return 'Connexion Google impossible : vérifiez votre connexion internet puis réessayez.';
+  }
+  if (code === 'freshy/redirect-sans-resultat') {
+    return "La connexion Google n'a pas abouti. Fermez les autres onglets Freshy, puis réessayez. Si le problème persiste, videz le cache du site et recommencez.";
+  }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return 'Connexion Google annulée avant la fin. Réessayez quand vous voulez.';
   }
   if (code === 'auth/operation-not-allowed') {
     return "Connexion Google désactivée dans Firebase Authentication. Activez le fournisseur Google dans la console Firebase.";
