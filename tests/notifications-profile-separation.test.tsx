@@ -85,6 +85,7 @@ describe('séparation notifications et profil', () => {
       />
     );
     expect(el.textContent).toContain('Compte & Synchronisation');
+    expect(el.textContent).toContain('Installer l’application');
     expect(el.textContent).toContain('Préférences de notifications');
     expect(el.textContent).toContain('Heure des rappels');
     expect(el.textContent).not.toContain('Centre de notifications');
