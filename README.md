@@ -85,7 +85,7 @@ firestore.rules Règles de sécurité Firestore
 
 ## Déploiement Vercel
 
-Le projet se déploie sur Vercel : l'installation et le build utilisent bun (bun.lock), le front Vite est servi depuis `dist/`, les routes `/api/*` sont servies par la fonction serverless `api/[...path].ts` qui réutilise la même application Express que le serveur local, et un cron Vercel quotidien appelle `/api/cron/check-expirations` à 08:00 UTC. Vercel authentifie cet appel avec l'en-tête `Authorization: Bearer $CRON_SECRET` dès que la variable `CRON_SECRET` est définie dans le projet.
+Le projet se déploie sur Vercel : l'installation et le build utilisent bun (bun.lock), le front Vite est servi depuis `dist/`, les routes `/api/*` sont servies par la fonction serverless `api/index.ts` qui réutilise la même application Express que le serveur local, et un cron Vercel quotidien appelle `/api/cron/check-expirations` à 08:00 UTC. Vercel authentifie cet appel avec l'en-tête `Authorization: Bearer $CRON_SECRET` dès que la variable `CRON_SECRET` est définie dans le projet.
 
 Variables à définir dans Vercel (Production) pour activer toutes les fonctions : `GEMINI_API_KEY` pour les recettes IA, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` et `VAPID_SUBJECT` pour les notifications push, `CRON_SECRET` pour le cron. Sans elles, l'application démarre quand même : les recettes retombent sur le moteur local et le push est désactivé proprement.
 

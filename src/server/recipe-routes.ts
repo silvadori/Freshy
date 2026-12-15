@@ -1,20 +1,20 @@
 import type { Express, NextFunction, RequestHandler, Response } from 'express';
-import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
+import { requireAuth, type AuthRequest } from '../middleware/auth.js';
 import {
   calculateDaysRemaining,
   getTodayDateString,
   normalizeProductSafetyFields,
-} from '../lib/expiration.ts';
-import type { Product } from '../types/freshy.ts';
+} from '../lib/expiration.js';
+import type { Product } from '../types/freshy.js';
 import {
   createRateLimitMiddleware,
   defaultAiRateLimiter,
   type SlidingWindowRateLimiter,
-} from './rate-limiter.ts';
+} from './rate-limiter.js';
 import {
   suggestIngredientSubstitutions,
   suggestRecipesFromInventory,
-} from './recipes.ts';
+} from './recipes.js';
 
 const VALID_CATEGORIES = new Set([
   'dairy',

@@ -4,8 +4,8 @@ import type {
   Product,
   Recipe,
   RecipePreferences,
-} from '../types/freshy.ts';
-import { assessProductSafety, getTodayDateString } from '../lib/expiration.ts';
+} from '../types/freshy.js';
+import { assessProductSafety, getTodayDateString } from '../lib/expiration.js';
 import {
   DEFAULT_RECIPE_PREFERENCES,
   generateFallbackRecipes,
@@ -18,7 +18,7 @@ import {
   recipeViolatesDiet,
   validateAndNormalizeRecipes,
   type RawRecipeCandidate,
-} from '../lib/recipes-engine.ts';
+} from '../lib/recipes-engine.js';
 
 const GEMINI_MODEL = 'gemini-4-hydrogen';
 

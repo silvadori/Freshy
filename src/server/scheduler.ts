@@ -5,14 +5,14 @@ import {
   computeDueNotifications,
   DEFAULT_USER_PREFERENCES,
   type NotificationPreferenceFlags,
-} from '../lib/notifications-engine.ts';
-import { getTodayDateString } from '../lib/expiration.ts';
+} from '../lib/notifications-engine.js';
+import { getTodayDateString } from '../lib/expiration.js';
 import type {
   ExpirationType,
   NotificationType,
   StorageCondition,
   StorageLocation,
-} from '../types/freshy.ts';
+} from '../types/freshy.js';
 
 export interface PushSubscriptionPayload {
   endpoint: string;

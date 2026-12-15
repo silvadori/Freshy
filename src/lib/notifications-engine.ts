@@ -3,13 +3,13 @@ import type {
   NotificationType,
   Product,
   UserPreferences,
-} from '../types/freshy.ts';
+} from '../types/freshy.js';
 import {
   assessProductSafety,
   calculateDaysRemaining,
   getTodayDateString,
   resolveExpirationType,
-} from './expiration.ts';
+} from './expiration.js';
 
 export function buildNotificationMessage(
   productName: string,

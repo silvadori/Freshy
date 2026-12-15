@@ -1,6 +1,6 @@
-import { createApp } from '../src/server/app.ts';
+import { createApp } from '../src/server/app.js';
 
-// Vercel serverless entry point: every /api/* request is routed to this
+// Vercel serverless entry point: every /api/* request is rewritten to this
 // function (see vercel.json) and handled by the shared Express application.
 export const config = {
   maxDuration: 60,

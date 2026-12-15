@@ -6,7 +6,7 @@ import type {
   Product,
   StorageCondition,
   StorageLocation,
-} from '../types/freshy.ts';
+} from '../types/freshy.js';
 
 export const EXPIRATION_TYPE_LABELS: Record<ExpirationType, string> = {
   use_by: 'DLC (Date limite de consommation)',
